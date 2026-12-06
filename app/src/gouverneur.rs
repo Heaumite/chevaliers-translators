@@ -4,19 +4,21 @@
 //! mémoire vidéo approche de la saturation (moins de 4 % de la carte libres, au moins 512 Mo, deux
 //! relevés de suite), il redescend d'une étape, même en combat : sa mémoire est rendue au jeu tout
 //! de suite. Le seuil reste au-dessus des 0,3 Go qui restaient lors de la réinitialisation du
-//! pilote graphique du 09/11/2026 (TranslateGemma 12B chargé pendant le jeu). Il remonte hors combat quand la place revient (assez de place pour le modèle
-//! supérieur et 256 Mo au-dessus du seuil, une minute de suite) ; un modèle qui vient de saturer
-//! attend avant d'être repris (3 min, puis 6, 12... jusqu'à 30 min), sauf si les réglages
-//! graphiques de WoW changent : tout est alors réévalué.
+//! pilote graphique du 09/11/2026 (TranslateGemma 12B chargé pendant le jeu). Il remonte hors
+//! combat dès que la place revient (0.17.7 : assez de place pour le modèle supérieur et 256 Mo
+//! au-dessus du seuil, 15 s de suite, au lieu d'une minute), du processeur vers la carte comme
+//! d'un modèle à l'autre ; un modèle qui vient de saturer attend avant d'être repris (1 min, puis
+//! 2, 4, 8, au plus 10 min ; avant 3 min puis jusqu'à 30), sauf si les réglages graphiques de WoW
+//! changent : tout est alors réévalué.
 
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 const MIB: u64 = 1 << 20;
 /// Place revenue pendant ce temps avant de remonter.
-pub const STABLE: Duration = Duration::from_secs(60);
-const HOLD_FIRST: Duration = Duration::from_secs(180);
-const HOLD_MAX: Duration = Duration::from_secs(1800);
+pub const STABLE: Duration = Duration::from_secs(15);
+const HOLD_FIRST: Duration = Duration::from_secs(60);
+const HOLD_MAX: Duration = Duration::from_secs(600);
 
 /// Mémoire vidéo presque pleine : sous ce seuil de mémoire libre, le modèle redescend.
 pub fn saturation(dedicated: u64) -> u64 {
@@ -167,24 +169,42 @@ mod tests {
         // Le 4B chargé ; WoW grossit : 0,2 Go libres deux fois de suite -> 1.7B sur la carte.
         assert_eq!(g.sample(&st, Some(1), GIB / 5, false, at(5)), Move::Stay);
         assert_eq!(g.sample(&st, Some(1), GIB / 5, true, at(7)), Move::Down(Some(2)));
-        // Le 4B est mis de côté 3 min, même si la place revient tout de suite.
+        // Le 4B est mis de côté 1 min, même si la place revient tout de suite.
         assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(10)), Move::Stay);
-        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(80)), Move::Stay);
-        // Après 3 min, la place (3 Go libres + 1,15 Go du modèle chargé) suffit au 4B pendant 1 min.
-        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(190)), Move::Stay);
-        assert_eq!(g.sample(&st, Some(2), 3 * GIB, true, at(230)), Move::Stay, "jamais en combat");
-        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(240)), Move::Stay);
-        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(300)), Move::Up(1));
-        // Nouvelle saturation : 6 min de côté cette fois.
+        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(60)), Move::Stay);
+        // Après 1 min, la place (3 Go libres + 1,15 Go du modèle chargé) suffit au 4B : 15 s de
+        // suite et il remonte (0.17.7 ; avant 3 min puis 1 min).
+        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(70)), Move::Stay);
+        assert_eq!(g.sample(&st, Some(2), 3 * GIB, true, at(80)), Move::Stay, "jamais en combat");
+        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(85)), Move::Stay);
+        assert_eq!(g.sample(&st, Some(2), 3 * GIB, false, at(100)), Move::Up(1));
+        // Nouvelle saturation : 2 min de côté cette fois.
         g.sample(&st, Some(1), GIB / 10, false, at(400));
         assert_eq!(g.sample(&st, Some(1), GIB / 10, false, at(402)), Move::Down(Some(2)));
-        assert_eq!(g.best_fit(&st, Some(6 * GIB), at(402 + 300)), Some(0), "7B jamais saturé");
+        assert_eq!(g.best_fit(&st, Some(6 * GIB), at(402 + 100)), Some(0), "7B jamais saturé");
         let four = Some(4 * GIB);
-        assert_eq!(g.best_fit(&st, four, at(402 + 300)), Some(2), "4B encore de côté");
-        assert_eq!(g.best_fit(&st, four, at(402 + 361)), Some(1));
+        assert_eq!(g.best_fit(&st, four, at(402 + 100)), Some(2), "4B encore de côté");
+        assert_eq!(g.best_fit(&st, four, at(402 + 121)), Some(1));
         // Réglages graphiques de WoW changés : plus rien de côté.
         g.graphics_changed();
         assert_eq!(g.best_fit(&st, four, at(410)), Some(1));
+    }
+
+    #[test]
+    fn from_the_processor_back_to_the_card_as_soon_as_room_returns() {
+        // 0.17.7 : 1.7B sur le processeur ; la place revient pour le 1.7B sur la carte : 15 s.
+        let st = steps();
+        let mut g = Governor::new(8 * GIB);
+        let t0 = Instant::now();
+        let at = |s: u64| t0 + Duration::from_secs(s);
+        assert_eq!(g.sample(&st, Some(3), 2 * GIB, false, at(0)), Move::Stay);
+        assert_eq!(g.sample(&st, Some(3), 2 * GIB, false, at(10)), Move::Stay);
+        assert_eq!(g.sample(&st, Some(3), 2 * GIB, false, at(15)), Move::Up(2));
+        // Place qui repart avant 15 s : on reste.
+        let mut g = Governor::new(8 * GIB);
+        g.sample(&st, Some(3), 2 * GIB, false, at(0));
+        g.sample(&st, Some(3), GIB / 2, false, at(8));
+        assert_eq!(g.sample(&st, Some(3), 2 * GIB, false, at(16)), Move::Stay);
     }
 
     #[test]

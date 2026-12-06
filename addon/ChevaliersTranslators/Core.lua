@@ -10,7 +10,7 @@ local ADDON, CT = ...
 
 -- Version des fichiers Lua (le .toc n'est relu qu'au démarrage du jeu : après une mise à jour et
 -- un /reload, il donnerait encore l'ancienne). Vérifiée contre l'application par un test.
-CT.VERSION = "0.17.6"
+CT.VERSION = "0.17.9"
 
 local floor = math.floor
 local format = string.format
@@ -694,12 +694,19 @@ Relay = function(event, late, text, sender, ...)
     end
   end
   if own or INFORM[event] then code = code + 128 end
+  -- Numéro du royaume de l'expéditeur, tiré de son identifiant « Player-1335-… » (0.17.7) :
+  -- l'application en tire la langue probable du joueur (royaume français, allemand, russe...).
+  local wire = sender
+  if type(guid) == "string" and not Secret(guid) then
+    local sid = tonumber(guid:match("^Player%-(%d+)%-"))
+    if sid then wire = sender .. "\030" .. sid end
+  end
   -- Message qu'aucune fenêtre visible n'affiche : file de fond.
   local shown = own or INFORM[event] or Displayed(event, select(7, ...), select(5, ...))
   if late then
     -- Reçu pendant le combat : l'application le traduit et l'affiche avec les autres du combat.
     if own then return false end
-    CT.ChatFragments(msgId, code, sender, text, MaxPayload(),
+    CT.ChatFragments(msgId, code, wire, text, MaxPayload(),
       function(p, len) Enqueue(CT.FRAME_LATE, p, len) end)
     if CT.Mirror and CT.Mirror.NoteChat then CT.Mirror:NoteChat(msgId, text) end
     return true
@@ -711,13 +718,13 @@ Relay = function(event, late, text, sender, ...)
     CT.Bubbles:Note(msgId, event, text, INFORM[event], who)
   end
   if shown then
-    CT.ChatFragments(msgId, code, sender, text, MaxPayload(),
+    CT.ChatFragments(msgId, code, wire, text, MaxPayload(),
       function(p, len) Enqueue(CT.FRAME_CHAT, p, len) end)
     -- Le miroir cite ce message dans sa ligne par son numéro au lieu de le renvoyer (0.12.3).
     if CT.Mirror and CT.Mirror.NoteChat then CT.Mirror:NoteChat(msgId, text) end
   else
     local tag = msgId
-    CT.ChatFragments(msgId, code, sender, text, MaxPayload(),
+    CT.ChatFragments(msgId, code, wire, text, MaxPayload(),
       function(p, len) EnqueueLow(CT.FRAME_CHAT, p, len, tag) end)
   end
   return true
@@ -1475,7 +1482,7 @@ end
 
 local function DevHelp()
   Print("Développement : test [n] [hz], stop, ping [texte], chat on|off, block [px], rate [hz], font, " ..
-    "miroir on|calage|off|sync|echantillon, perf on|off, essai [low|low-cpu|4b|4b-cpu|7b|stop|fermer|aide], " ..
+    "miroir on|calage|off|sync|echantillon, perf on|off, essai [low|low-cpu|4b|4b-brouillon|4b-cpu|7b|12b|stop|fermer|aide], " ..
     "tele auto|on|off (dispositif télévision)")
 end
 
@@ -1558,7 +1565,7 @@ SlashCmdList.CHEVALIERS = function(msg)
     if what == "aide" or what == "help" then
       Print("Tests en jeu des modèles (l'outil doit tourner : ct-outils tests-en-jeu) :")
       Print("  /chevaliers essai - série complète, environ 20 min, en restant dans WoW ; l'application se ferme à la fin")
-      Print("  /chevaliers essai low | low-cpu | 4b | 4b-cpu | 7b - un seul test (environ 4 min)")
+      Print("  /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b - un seul test (environ 4 min)")
       Print("  /chevaliers essai stop - arrête ; /chevaliers essai fermer - masque le panneau")
       return
     end

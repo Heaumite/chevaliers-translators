@@ -1,4 +1,4 @@
-# Chevaliers Translators (v0.17.6)
+# Chevaliers Translators (v0.17.9)
 
 ![Chevaliers Translators](media/banniere.png)
 
@@ -149,6 +149,117 @@ l'application ne répond plus depuis 60 s.
 `traduction-serveur.log`, `phrases.tsv` (traductions gardées), `mesures.tsv` (mesures prises
 pendant le jeu), `choix.tsv` (modèle accepté), `propositions-refusees.tsv`, polices et icônes du
 jeu en cache.
+
+## 0.17.9 (06/12/2026)
+
+Reprend la 0.17.7 et la 0.17.8 (non publiées seules).
+
+- **Trois paliers MiLMMT-46 : pack low, pack moyen, pack high.** Toute la traduction des 23
+  langues vient maintenant de la même famille de modèles (Xiaomi, entraînés à partir de Gemma 3),
+  en trois tailles :
+
+  | Palier | Modèle | Fichier | Mémoire vidéo | Couleur | Téléchargé |
+  | --- | --- | --- | --- | --- | --- |
+  | pack low ★☆☆ | MiLMMT-46 1B (élagué, Q4_K_M) | 0,66 Go | ~0,9 Go | bleu | chez tous |
+  | pack moyen ★★☆ | MiLMMT-46 4B (pack Europe, IQ4_XS) | 1,84 Go | ~2,2 Go | jaune | s'il peut tourner |
+  | pack high ★★★ | MiLMMT-46 12B (i1-IQ4_XS) | 6,10 Go | ~6,9 Go | rouge | s'il sert sur ce PC |
+
+  SalamandraTA 7B reste le pack des lecteurs ukrainiens (violet, ★★☆ : même niveau que le 4B).
+- **Le pack high ne se télécharge pas tout seul.** 6,5 Go, il faut une grande carte graphique
+  (environ 8 Go libres pendant le jeu pour l'avoir à l'aise) et il est trois fois plus lent que
+  le 4B : estimé à environ 3,6 s par message sur une carte comme la Radeon RX 6950 XT, trop lent
+  pour suivre un chat chargé. Il n'est téléchargé d'office que si l'estimation, ou un test en jeu
+  sur ce PC, le met en tête de la chaîne ; sinon il reste « sur demande » dans la fenêtre des
+  modèles (bouton Télécharger). Il n'est proposé comme « le meilleur ici » que s'il tient à
+  l'aise sur la carte, jamais sur le processeur.
+- **À mesurer en jeu : `/chevaliers essai 12b`** (aussi à la fin de la série `/chevaliers essai`
+  s'il est téléchargé ; sauté si un modèle plus léger n'a pas tenu sur la carte). Si le test est
+  bon (latence et baisse d'images par seconde dans les seuils), le 12B passe en tête et la
+  traduction s'en sert, avec le 4B puis le pack low comme replis.
+- Il vient directement de Hugging Face (mradermacher/MiLMMT-46-12B-v1.0-i1-GGUF) : un fichier de
+  version GitHub est limité à 2 Go. Vocabulaire complet (pas élagué) ; empreinte SHA-256 du
+  fichier : bac111c35e8a9edddc33773f14570a00caa3a3c0cb9e295e54fbdf2ca2b61512.
+- Fenêtre des modèles : étiquette du palier sur chaque modèle (Pack low, Pack moyen, Pack high,
+  Pack ukrainien) et « Le meilleur ici » à part, dans les six langues ; notice texte : « pack
+  low - par défaut, repli », « pack moyen - le meilleur pour ce PC », « pack high - sur demande ».
+
+## 0.17.8 (06/12/2026)
+
+Reprend la 0.17.7 (non publiée seule).
+
+- **Nouveau pack low : MiLMMT-46 1B.** Le modèle de base, téléchargé chez tous les joueurs, passe
+  d'EuroLLM 1.7B à MiLMMT-46 1B v1.0 (Xiaomi, même famille que le pack Europe), préparé de la
+  même façon : vocabulaire limité aux écritures européennes, Q4_K_M. Banc du 06/12/2026 (7
+  directions entre les langues du pack low et le polonais, 224 segments d'actualités et de chat,
+  notes COMET-22 et chrF++) :
+
+  | Modèle | COMET | chrF++ | Taille | Langues |
+  | --- | --- | --- | --- | --- |
+  | MiLMMT-46 1B, pack low (livré) | 81,6 | 54,1 | 0,70 Go | 23 |
+  | SalamandraTA 2B | 81,6 | 53,6 | 1,52 Go | 23 |
+  | EuroLLM 1.7B (remplacé) | 72,9 | 49,3 | 1,05 Go | 6 |
+
+  Il est meilleur dans chaque direction (de +1 à +14 points COMET : français vers russe et
+  allemand, polonais), un tiers plus léger, un peu plus rapide sur le processeur (1,79 s par
+  message de chat contre 2,24, mesuré côte à côte), et il traduit les 23 langues : la bascule de
+  modèle pour une langue inconnue n'a presque plus lieu d'être. L'ancien fichier d'EuroLLM est
+  effacé une fois le nouveau téléchargé. Il est publié avec le pack Europe (version
+  « pack-europe-1 », workflow « Pack Europe », choix « low »).
+- **Plus de messages par minute avec MiLMMT-46 4B, même traduction : le brouillon.** Le pack low
+  a exactement le même vocabulaire que le pack Europe : il peut lui servir de brouillon (décodage
+  spéculatif). Le 1B propose les mots suivants, le 4B les vérifie d'un coup et garde les siens
+  dès qu'ils diffèrent : la traduction est identique, mot pour mot (40 messages sur 40 au banc,
+  77 % des mots proposés acceptés). Le gain se joue sur la carte graphique (moins de passes du 4B)
+  et dépend du PC : sur un processeur, c'est plus lent. Il est donc mesuré en jeu :
+  `/chevaliers essai 4b-brouillon` (aussi dans la série `/chevaliers essai`). S'il traduit plus
+  vite que le 4B seul sans plus de baisse d'images par seconde, l'application s'en sert ensuite
+  d'elle-même ; sans place sur la carte pour le brouillon, le 4B tourne seul.
+- **Dictionnaire des noms du jeu : 20 000 noms dans les 7 langues du jeu.** Avant d'être confié au
+  modèle, un message est débarrassé des noms propres du jeu, remplacés par leur nom dans la
+  langue du lecteur tel que son client de WoW l'écrit : zones, sous-zones et villes, donjons et
+  raids, boss et créatures des rencontres, factions, PNJ, classes, races. Tirés des tables du
+  client (exportées par wago.tools, `outils/dictionnaire_jeu.py`) pour l'anglais, le français,
+  l'allemand, l'espagnol, l'italien, le russe et le portugais ; un lecteur d'une autre langue
+  (polonais...) a les noms anglais de son client. Un nom d'un seul mot n'est reconnu qu'avec sa
+  majuscule, et seulement si c'est un nom propre (« Thrall » oui, « Mist » non) ; les noms faits
+  d'un article et d'un mot courant (« The Tank ») sont laissés au modèle. Le dictionnaire écrit
+  à la main (`termes.tsv` : abréviations, jargon) garde la priorité.
+
+## 0.17.7 (06/12/2026)
+
+- **Tout le chat redessiné, aussi en combat.** Toutes les lignes lisibles de toutes les fenêtres
+  de chat sont redessinées dans leur ordre d'arrivée, quels que soient le canal et le type de
+  message (joueurs, système, butin, alertes de raid, addons) ; seules celles qui ne sont pas dans
+  la langue du client sont traduites. Avant, en combat et pendant le verrouillage du chat, le
+  chat traduit disparaissait au profit du texte du jeu. Il reste maintenant affiché ; seuls les
+  panneaux (avis, propositions) attendent la fin du combat. Les messages que WoW cache aux addons
+  pendant le verrouillage (raid, donjon mythique) restent dessinés par WoW, à leur place, puis
+  sont traduits dans le bilan de fin de combat dès qu'ils deviennent lisibles.
+- **Combat : ce qui n'est pas protégé est traduit.** WoW protège la lecture des messages reçus
+  pendant le verrouillage du chat, pas leur envoi : Maj+Entrée traduit et envoie en combat comme
+  hors combat, et les messages reçus lisibles (combat en monde ouvert) sont traduits tout de suite.
+- **Langue de l'interlocuteur.** Aucune API de Blizzard ne donne la langue d'un joueur. Son
+  identifiant donne en revanche son royaume d'origine, et l'addon le joint à chaque message :
+  un royaume français, allemand, espagnol, italien ou russe indique la langue probable de ses
+  joueurs (liste des royaumes tirée de LibRealmInfo, licence zlib). Elle départage les messages
+  courts ou incertains ; les royaumes anglophones, internationaux, n'indiquent rien.
+- **Langue d'un joueur établie et gardée.** Après 3 messages nets dans la même langue (aux deux
+  tiers au moins), la langue du joueur est établie : ses messages courts ou incertains suivants
+  prennent cette langue (bon acronyme, bonne traduction). Elle est gardée dans
+  `%LOCALAPPDATA%\ChevaliersTranslators\langues-joueurs.tsv` pour les sessions suivantes. Un message net
+  dans une autre langue reste dans la sienne ; un vrai changement de langue s'établit à son tour.
+  Détection enrichie de mots courants du chat (« ja klar », « sto arrivando », « da sigur »...).
+- **Remontée du modèle dès que la place revient.** Le modèle redescendait bien (carte, puis
+  processeur, puis modèle plus léger) mais remontait lentement : il fallait une minute de place
+  libre, et un modèle qui avait saturé attendait 3 min (jusqu'à 30). Maintenant : 15 s de place
+  libre suffisent, du processeur vers la carte comme d'un modèle à l'autre, et l'attente après une
+  saturation est de 1 min (puis 2, 4, 8, au plus 10). Toujours hors combat (un chargement de
+  modèle en combat ferait perdre des images).
+- **Plusieurs WoW : la fenêtre active d'abord.** Les messages reçus d'une fenêtre de fond
+  attendent tant que la fenêtre active en a à traduire, et passent un seul à la fois : le modèle
+  reste disponible pour la fenêtre active (moins de charge, pas de repli pour lenteur). La capture
+  d'une fenêtre de fond est ralentie (25 ms au lieu de 8 quand son bandeau change). Les envois du
+  joueur ne sont jamais retenus.
 
 ## 0.17.6 (23/11/2026)
 
@@ -792,13 +903,38 @@ cargo build --release --target-dir target-win
 powershell -ExecutionPolicy Bypass -File ..\outils\signer.ps1            # signature « Chevaliers » (ce PC)
 .\target-win\release\ChevaliersTranslators.exe          # l'application
 .\target-win\release\ct-outils.exe live --wow $wow --flavor _retail_   # ancien `ct-spike live`, avec console
-powershell -ExecutionPolicy Bypass -File ..\outils\paquet.ps1           # dist\ChevaliersTranslators-0.17.6.zip
+powershell -ExecutionPolicy Bypass -File ..\outils\paquet.ps1           # dist\ChevaliersTranslators-0.17.9.zip
 ```
 
 Sous Linux (vérification) : `cargo test --release`, `python3 outils/lua_harness.py vectors .` et
 `python3 outils/lua_harness.py mock . app/target/release/ct-outils`.
 
-## Vérifié avant livraison (0.17.6)
+## Vérifié avant livraison (0.17.9)
+
+- 0.17.9 : fichier du 12B téléchargé et comparé à l'empreinte publiée par Hugging Face (en-tête :
+  gemma3, 48 couches, 262 208 jetons) ; il n'a pas tourné sur la machine de test (7 Go de mémoire
+  vive) : ses temps sont estimés, à mesurer en jeu. Tests Rust : pack high téléchargé seulement
+  s'il sert (non sur une carte de 24 Go sans test, oui après un test en jeu rapide), jamais
+  « le meilleur » s'il n'est pas à l'aise sur la carte, absent des cartes de 8 Go, paliers et
+  couleurs dans la fenêtre, `/chevaliers essai 12b` et la série ; fenêtre vérifiée en capture
+  (mode démonstration) ; harnais Lua ; 163 tests Rust.
+
+- 0.17.8 : banc du pack low (EuroLLM 1.7B, MiLMMT-46 1B v0.1 et v1.0, SalamandraTA 2B ; 224
+  segments, COMET-22 et chrF++) ; pack low reconstruit par `outils/pack_europe.py low` à
+  l'empreinte de `outils/packs/low.sha256` (élagage et quantification reproductibles) ; même
+  liste de jetons que le pack Europe vérifiée ; brouillon : 40 traductions sur 40 identiques avec
+  et sans, 77 % des mots proposés acceptés (processeur, 2 fils) ; tests Rust du choix du
+  brouillon (seulement après un test en jeu meilleur), de ses arguments (carte seulement), du
+  test en jeu avec brouillon dans la série, des noms du jeu (PNJ, factions, classes ; mots
+  courants laissés au modèle ; 200 messages en moins de 2 s) ; 162 tests Rust.
+
+
+- 0.17.7 : tests Rust de la langue des royaumes (numéro dans l'identifiant, royaumes anglophones
+  sans indice), de la langue établie après 3 messages et relue d'un fichier par une nouvelle
+  session, des messages courts tranchés par le royaume, de la remontée en 15 s (processeur vers
+  carte compris) et de l'attente d'une minute après saturation, de la priorité à la fenêtre
+  active (messages de fond retenus, un par vague) ; harnais : lignes redessinées pendant le
+  verrouillage du chat ; 160 tests Rust.
 
 - 0.17.6 : test Rust de la ligne posée sur une ligne secrète de WoW (dessinée à sa place réelle,
   rien sur la ligne de WoW ; ancien addon sans place réelle toujours lu) ; test du choix du modèle
@@ -926,13 +1062,23 @@ Sous Linux (vérification) : `cargo test --release`, `python3 outils/lua_harness
   « Version installée » masqué par son bouton, langue gardée d'une ouverture à l'autre ; aucune
   erreur JavaScript.
 
-## Test de la 0.17.6 (PowerShell)
+## Test de la 0.17.9 (PowerShell)
 
 Voir la réponse de livraison pour les commandes à copier-coller. Points à vérifier :
 
 | Point | Attendu |
 | --- | --- |
-| Version | fenêtre de l'application et `/chevaliers` : 0.17.6 ; GitHub : la compilation de `v0.17.6` passe |
+| Version | fenêtre de l'application et `/chevaliers` : 0.17.9 ; GitHub : workflow « Pack Europe » (low) passé, puis la compilation de `v0.17.9` |
+| Paliers | fenêtre des modèles : MiLMMT-46 1B « Pack low » bleu, MiLMMT-46 4B « Pack moyen » jaune, MiLMMT-46 12B « Pack high » rouge ; « Le meilleur ici » sur un seul ; le 12B n'est pas téléchargé d'office (bouton Télécharger, 6,10 Go) |
+| Pack high en jeu | après son téléchargement, `/chevaliers essai 12b` (hors combat, en ville) : verdict, latence et messages par minute ; s'il est bon, il passe en tête de la chaîne, sinon le 4B reste le meilleur |
+| Pack low | au lancement : téléchargement de MiLMMT-46 1B (0,66 Go) ; journal « [modèles] EuroLLM 1.7B (remplacé par MiLMMT-46 1B) : ancien fichier effacé » ; fenêtre des modèles : MiLMMT-46 1B en bleu |
+| Brouillon | `ct-outils tests-en-jeu`, puis `/chevaliers essai 4b` et `/chevaliers essai 4b-brouillon` : comparer latence et messages par minute ; s'il est meilleur, journal « MiLMMT-46 4B avec le brouillon MiLMMT-46 1B » au chargement suivant |
+| Noms du jeu | un joueur allemand écrit « Wir gehen nach Sturmwind zu Thrall » : le chat montre « Hurlevent » et « Thrall » tels quels dans la traduction |
+| Combat | en monde ouvert, entrer en combat pendant qu'on parle en guilde : le chat traduit reste affiché et les messages sont traduits ; Maj+Entrée en combat : envoi traduit |
+| Raid | pendant un boss : chat traduit toujours là, lignes cachées par WoW à leur place ; fin du combat : bilan traduit |
+| Langue établie | un joueur étranger écrit 3 messages : à partir du 4e, ses « ok », « no se »... portent sa langue ; `langues-joueurs.tsv` le contient ; après un redémarrage, toujours connu |
+| Remontée | baisser les réglages graphiques de WoW après une descente : retour au meilleur modèle en une vingtaine de secondes (hors combat) ; journal « place revenue dans la mémoire vidéo » |
+| Deux WoW | deux fenêtres : la fenêtre active est traduite sans attente, l'autre suit quand la première est calme |
 | Raid | en raid, alertes de boss et messages du chef de raid : plus de lignes superposées ni de trous ; messages étrangers traduits, les autres redessinés tels quels |
 | Bascule de langue | modèle EuroLLM 1.7B actif (WoW très chargé), message polonais : journal « PL -> FR : … bascule sur MiLMMT-46 4B … », message traduit ; une minute plus tard : « retour sur EuroLLM 1.7B » |
 | Avec NARE | NARE lancé : chat traduit, bulles et cache du bandeau visibles au-dessus de sa surcouche ; traduction normale |

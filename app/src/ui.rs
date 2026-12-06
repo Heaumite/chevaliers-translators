@@ -231,6 +231,8 @@ fn state_json(s: &Shared, lang: &str) -> Value {
                 "echec_carte": e.gpu_failed.as_ref().map(|t| tr(lang, &t.summary())),
                 "installe": e.installed,
                 "low": m.id == LOW_PACK.id,
+                // Pack du modèle (0.17.9) : low, moyen, high, ukrainien.
+                "pack": catalog::pack_tier(m),
                 "high": p.high().map(|h| h.id) == Some(m.id),
                 "conseille": p.downloads.iter().any(|d| d.id == m.id),
                 "rang": p.rank(m.id),
@@ -835,7 +837,8 @@ mod tests {
         let (_, body) = get(port, "/api/etat", &host, None, "GET");
         let v: Value = serde_json::from_str(&body).unwrap();
         let ids: Vec<&str> = v["modeles"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["eurollm-1.7b", "milmmt-46-4b", "salamandrata-7b"]);
+        assert_eq!(ids, ["milmmt-46-1b", "milmmt-46-4b", "salamandrata-7b", "milmmt-46-12b"]);
+        assert_eq!(v["modeles"][3]["pack"], "high");
         assert_eq!(v["modeles"][1]["high"], true);
         // Estimation : 4B conseillé et premier de la chaîne, sur la carte puis sur le
         // processeur, puis le pack low.
@@ -843,7 +846,7 @@ mod tests {
         assert_eq!(v["modeles"][1]["rang"], 1);
         assert_eq!(v["modeles"][1]["estimation"]["niveau"], "probable");
         assert_eq!(v["estimation"]["chaine"][1], "MiLMMT-46 4B sur le processeur");
-        assert!(v["estimation"]["chaine"][2].as_str().unwrap().starts_with("EuroLLM 1.7B"));
+        assert!(v["estimation"]["chaine"][2].as_str().unwrap().starts_with("MiLMMT-46 1B"));
         assert_eq!(v["modeles"][2]["conseille"], false);
         assert_eq!(v["modeles"][0]["actif"], true);
         assert_eq!(v["modeles"][2]["lieu"], Value::Null);

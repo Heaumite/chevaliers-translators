@@ -196,8 +196,8 @@ local hooked = setmetatable({}, { __mode = "k" })
 
 local function ApplyLinesNow(cf)
   if not hideLines[cf] then return end
-  -- Chat verrouillé ou combat : rien n'est caché (le miroir laisse tout le texte officiel).
-  if CT.InLockdown() or (CT.InCombat and CT.InCombat()) then return end
+  -- 0.17.7 : aussi en combat et pendant le verrouillage du chat ; les lignes secrètes (reçues
+  -- pendant le verrouillage) restent à WoW, à leur place.
   local now = GetTime()
   for _, fs in ipairs(cf.visibleLines) do
     local info = fs.messageInfo
@@ -357,11 +357,9 @@ local function Describe(i, cf, now)
       local canFade = cf.CanEffectivelyFade and cf:CanEffectivelyFade()
       local override = cf.overrideFadeTimestamp or 0
       local perLine = PerLine(cf)
-      -- Chat verrouillé (combat en instance) ou joueur en combat : tout le texte officiel, rien
-      -- n'est redessiné ; les traductions reviennent hors combat.
-      local locked = CT.InLockdown() or (CT.InCombat and CT.InCombat())
+      -- 0.17.7 : tout ce qui est lisible est redessiné, dans l'ordre, même en combat et pendant
+      -- le verrouillage du chat (avant : tout le texte officiel, rien de redessiné).
       for _, fs in ipairs(cf.visibleLines) do
-        if locked then secret = true break end
         local info = fs.messageInfo
         if not info then break end
         local hidden = IsSecret(info.message)
@@ -391,7 +389,7 @@ local function Describe(i, cf, now)
       end
       flags = FLAG_VISIBLE + FLAG_ROWS + FLAG_HEIGHTS
       if M.mode == "calage" then flags = flags + FLAG_CALAGE end
-      if secret or CT.InLockdown() then flags = flags + FLAG_OFFICIAL end
+      if secret then flags = flags + FLAG_OFFICIAL end
       if canFade then flags = flags + FLAG_FADE end
       if CT.CoverMode and CT.CoverMode() then flags = flags + FLAG_COVER end
       view = {

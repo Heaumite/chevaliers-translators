@@ -79,16 +79,28 @@ enum Cap {
 /// Capture rapide d'une fenêtre cachée par une autre (image demandée à Windows, plus coûteuse) :
 /// le bandeau garde chaque trame au moins 50 ms.
 const HIDDEN_POLL_MS: u64 = 25;
+/// Capture d'une fenêtre de WoW de fond quand une autre est active (0.17.7).
+const BACKGROUND_POLL_MS: u64 = 25;
 
 /// Capture d'un jeu dans son propre fil. `beat` : signe de vie (millisecondes de `veille::ms`),
 /// relu par la boucle principale qui relance une capture bloquée (0.17.3).
 #[allow(clippy::too_many_arguments)]
-fn spawn_capture(game: usize, hwnd: isize, width: usize, height: usize, poll_ms: u64, tx: Sender<(usize, Cap)>, stop: Arc<AtomicBool>, beat: Arc<AtomicU64>) {
+fn spawn_capture(
+    game: usize,
+    hwnd: isize,
+    width: usize,
+    height: usize,
+    poll_ms: u64,
+    tx: Sender<(usize, Cap)>,
+    stop: Arc<AtomicBool>,
+    beat: Arc<AtomicU64>,
+    background: Arc<AtomicBool>,
+) {
     std::thread::spawn(move || {
         // Une erreur interne du fil de capture ne le laisse plus mourir en silence (0.15.1 : le
         // jeu restait sans traduction) : elle remonte comme un échec, et la capture est relancée.
         let tx2 = tx.clone();
-        let run = std::panic::AssertUnwindSafe(move || capture_loop(game, hwnd, width, height, poll_ms, tx, stop, beat));
+        let run = std::panic::AssertUnwindSafe(move || capture_loop(game, hwnd, width, height, poll_ms, tx, stop, beat, background));
         if let Err(p) = std::panic::catch_unwind(run) {
             let why = p
                 .downcast_ref::<String>()
@@ -110,6 +122,7 @@ fn capture_loop(
     tx: Sender<(usize, Cap)>,
     stop: Arc<AtomicBool>,
     beat: Arc<AtomicU64>,
+    background: Arc<AtomicBool>,
 ) {
     {
         let target = hwnd as HWND;
@@ -141,6 +154,9 @@ fn capture_loop(
                 (true, false) => poll_ms.max(1),
                 (false, _) => IDLE_POLL_MS.max(poll_ms),
             };
+            // Fenêtre de WoW de fond, une autre étant active (0.17.7) : lue toutes les 25 ms au
+            // plus vite (au lieu de 8), toujours deux fois plus vite que l'addon n'écrit.
+            let wait = if background.load(Ordering::Relaxed) { wait.max(BACKGROUND_POLL_MS) } else { wait };
             std::thread::sleep(Duration::from_millis(wait));
             beat.store(veille::ms(), Ordering::Relaxed);
             if hwnd != 0 && !cap.target_alive() {
@@ -252,6 +268,8 @@ struct Session {
     stop: Arc<AtomicBool>,
     /// Signe de vie de sa capture (0.17.3 : une capture bloquée est relancée).
     cap_beat: Arc<AtomicU64>,
+    /// Fenêtre de fond, une autre WoW étant active : capture ralentie (0.17.7).
+    cap_bg: Arc<AtomicBool>,
     live: Live,
     overlay: Overlay,
     started: Instant,
@@ -273,6 +291,7 @@ struct Session {
     restore: Option<(Instant, Option<String>, String)>,
     wow_front: bool,
     combat_seen: bool,
+    blank_seen: bool,
     /// Chat traduit caché parce que le bandeau a disparu de l'image (écran de chargement).
     hidden_by_banner: bool,
     /// WoW au premier plan au passage précédent (0.17.5).
@@ -329,9 +348,15 @@ impl Session {
         }
     }
 
-    /// Combat, chat verrouillé ou écran de chargement (0.17.0) : rien n'est dessiné sur le jeu.
+    /// Combat, chat verrouillé ou écran de chargement : pas de panneau sur le jeu.
     fn combat(&self) -> bool {
         self.live.ctx & (crate::engine::CTX_COMBAT | crate::engine::CTX_LOCKED | crate::engine::CTX_LOADING) != 0
+    }
+
+    /// Écran de chargement : rien n'est dessiné. Le chat traduit reste en combat et pendant le
+    /// verrouillage du chat (0.17.7) : tout ce qui est lisible y est redessiné et traduit.
+    fn blank(&self) -> bool {
+        self.live.ctx & crate::engine::CTX_LOADING != 0
     }
 
     /// Cache du bandeau : posé tant que le bandeau est lu, retiré sinon. Une autre fenêtre en
@@ -500,11 +525,12 @@ impl Session {
         } else {
             self.wow_front
         };
-        // Combat (0.14) : rien n'est dessiné sur le jeu ; la traduction continue.
+        // Combat : pas de panneau ; le chat traduit reste (0.17.7). Écran de chargement : rien.
         let combat = self.combat();
+        let blank = self.blank();
         if front != self.wow_front {
             self.wow_front = front;
-            if front && !combat {
+            if front && !blank {
                 self.live.mirror_redraw();
             } else if !front {
                 self.overlay.hide_all();
@@ -522,10 +548,18 @@ impl Session {
         if combat != self.combat_seen {
             self.combat_seen = combat;
             if combat {
-                self.overlay.hide_all();
-                self.cover.posted = None;
+                for f in [HINT, DOWNLOADS, NOTICE, PROPOSAL, DIGEST, LANG_TOAST] {
+                    self.overlay.hide(f);
+                }
                 self.hint_until = None;
                 self.downloads_until = None;
+            }
+        }
+        if blank != self.blank_seen {
+            self.blank_seen = blank;
+            if blank {
+                self.overlay.hide_all();
+                self.cover.posted = None;
             } else if self.wow_front {
                 self.live.mirror_redraw();
             }
@@ -705,7 +739,7 @@ impl Session {
         }
         veille::beat(Phase::Render);
         let updates = self.live.mirror_tick(now);
-        if !self.wow_front || combat {
+        if !self.wow_front || blank {
             return;
         }
         veille::beat(Phase::Show);
@@ -814,7 +848,8 @@ pub fn run_games(
                 next_token += 1;
                 let stop = Arc::new(AtomicBool::new(false));
                 let cap_beat = Arc::new(AtomicU64::new(veille::ms()));
-                spawn_capture(token, spec.hwnd, width, height, poll_ms, tx.clone(), stop.clone(), cap_beat.clone());
+                let cap_bg = Arc::new(AtomicBool::new(false));
+                spawn_capture(token, spec.hwnd, width, height, poll_ms, tx.clone(), stop.clone(), cap_beat.clone(), cap_bg.clone());
                 let mut live = Live::new(spec.addons.clone());
                 live.game = game;
                 live.enable_mirror(spec.fonts.clone(), demo, opts);
@@ -844,6 +879,7 @@ pub fn run_games(
                     spec,
                     stop,
                     cap_beat,
+                    cap_bg,
                     live,
                     overlay,
                     started: now,
@@ -865,6 +901,7 @@ pub fn run_games(
                     restore: None,
                     wow_front: true,
                     combat_seen: false,
+                    blank_seen: false,
                     hidden_by_banner: false,
                     was_in_front: false,
                     over: None,
@@ -962,7 +999,7 @@ pub fn run_games(
             next_token += 1;
             s.ready = false;
             s.started = now;
-            spawn_capture(s.token, s.spec.hwnd, width, height, poll_ms, tx.clone(), s.stop.clone(), s.cap_beat.clone());
+            spawn_capture(s.token, s.spec.hwnd, width, height, poll_ms, tx.clone(), s.stop.clone(), s.cap_beat.clone(), s.cap_bg.clone());
         }
         for s in sessions.iter_mut() {
             if !fresh.contains(&s.game) {
@@ -989,6 +1026,9 @@ pub fn run_games(
         // Fenêtre de WoW active : ses traductions passent devant celles des autres jeux.
         let focus = sessions.iter().find(|s| s.in_front()).map_or(0, |s| s.game);
         crate::engine::set_focus(focus);
+        for s in &sessions {
+            s.cap_bg.store(focus != 0 && s.game != focus, Ordering::Relaxed);
+        }
         if focus != focus_seen {
             focus_seen = focus;
             if focus != 0 && sessions.len() > 1 {

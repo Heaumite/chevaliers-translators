@@ -8,6 +8,9 @@
 use std::sync::OnceLock;
 
 const TERMS: &str = include_str!("../data/termes.tsv");
+/// Noms du jeu par langue du client (0.17.8) : zones, donjons, raids et boss du journal, tirés des
+/// tables du client (`outils/dictionnaire_jeu.py`). `termes.tsv` garde la priorité.
+const GAME_NAMES: &str = include_str!("../data/noms_jeu.tsv");
 
 pub struct Entry {
     /// Écritures par langue (la première est celle qu'on écrit).
@@ -75,9 +78,53 @@ pub fn parse(text: &str) -> Glossary {
     g
 }
 
+/// Dictionnaire écrit à la main, complété des noms tirés du jeu qu'il ne contient pas déjà.
+pub fn merged(manual: &str, generated: &str) -> Glossary {
+    let mut g = parse(manual);
+    let known: std::collections::HashSet<String> =
+        g.entries.iter().flat_map(|e| e.names.iter().flat_map(|(_, v)| v.iter().map(|n| written(n).to_lowercase()))).collect();
+    for e in parse(generated).entries {
+        let en = e.names_in("en").and_then(|v| v.first()).map(|n| written(n).to_lowercase());
+        if en.is_some_and(|n| !known.contains(&n)) {
+            g.entries.push(e);
+        }
+    }
+    g
+}
+
 pub fn glossary() -> &'static Glossary {
     static G: OnceLock<Glossary> = OnceLock::new();
-    G.get_or_init(|| parse(TERMS))
+    G.get_or_init(|| merged(TERMS, GAME_NAMES))
+}
+
+/// Noms reconnus dans un message de langue `src` (langue du message, puis anglais), les plus
+/// longs d'abord ; calculé une fois par langue (des milliers de noms depuis la 0.17.8).
+/// Chaque nom avec sa forme écrite en minuscules (tri rapide) et son entrée.
+type Names = [(String, String, usize)];
+
+fn names_for_source(src: &str) -> &'static Names {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static CACHE: OnceLock<Mutex<HashMap<String, &'static Names>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let mut c = cache.lock().unwrap();
+    if let Some(v) = c.get(src) {
+        return v;
+    }
+    let g = glossary();
+    let mut names: Vec<(String, String, usize)> = Vec::new();
+    for (k, e) in g.entries.iter().enumerate() {
+        for lang in [src, "en"] {
+            if let Some(v) = e.names_in(lang) {
+                names.extend(v.iter().map(|n| (n.clone(), written(n).to_lowercase(), k)));
+            }
+        }
+    }
+    names.sort_by_key(|(n, _, _)| std::cmp::Reverse(written(n).len()));
+    names.dedup();
+    let leaked: &'static Names = Box::leak(names.into_boxed_slice());
+    c.insert(src.to_string(), leaked);
+    leaked
 }
 
 /// Texte prêt à traduire, et ce que chaque repère redevient.
@@ -198,19 +245,18 @@ pub fn protect(text: &str, src: &str, tgt: &str) -> Protected {
             }
         }
     }
-    // 2. Noms propres du jeu (langue du message, ou anglais), les plus longs d'abord.
-    let mut names: Vec<(&str, &Entry)> = Vec::new();
-    for e in &g.entries {
-        for lang in [src, "en"] {
-            if let Some(v) = e.names_in(lang) {
-                names.extend(v.iter().map(|n| (n.as_str(), e)));
-            }
+    // 2. Noms propres du jeu (langue du message, ou anglais), les plus longs d'abord. Tri rapide :
+    // un nom absent du texte (casse ignorée) est écarté sans recherche détaillée.
+    let mut lower = out.to_lowercase();
+    for (name, lw, k) in names_for_source(src) {
+        if !lower.contains(lw.as_str()) {
+            continue;
         }
-    }
-    names.sort_by_key(|(n, _)| std::cmp::Reverse(written(n).len()));
-    for (name, e) in names {
+        let e = &g.entries[*k];
+        let w = written(name);
         let mut from = 0;
-        let len = written(name).len();
+        let len = w.len();
+        let mut changed = false;
         while let Some(at) = find_form(&out, name, from) {
             let original = out[at..at + len].to_string();
             let shown = e.names_for(tgt).map_or(original, |v| written(&v[0]).to_string());
@@ -218,6 +264,10 @@ pub fn protect(text: &str, src: &str, tgt: &str) -> Protected {
             let mark = format!("[{}]", p.slots.len());
             out.replace_range(at..at + len, &mark);
             from = at + mark.len();
+            changed = true;
+        }
+        if changed {
+            lower = out.to_lowercase();
         }
     }
     // 3. Acronymes et jargon du jeu : traduits par le dictionnaire (formes anglaises, et acronymes
@@ -323,6 +373,33 @@ mod tests {
         assert_eq!(mc.names_in("en").unwrap(), &vec!["Molten Core".to_string(), "=MC".to_string()]);
         // Case vide : pas de nom dans cette langue.
         assert!(g.entries[1].names_in("it").is_none());
+    }
+
+    #[test]
+    fn names_from_the_game_tables_take_the_readers_name() {
+        // 0.17.8 : noms tirés des tables du client (zones, donjons, boss), dans toutes les langues.
+        let p = protect("Wir waren in den Todesminen bei Admiral Knurrreißer", "de", "fr");
+        let out = restore(&p.text, &p);
+        assert!(out.contains("Mortemines") && out.contains("Amiral Grondéventre"), "{out}");
+        // Nom d'un seul mot : seulement avec sa majuscule (« bastion » reste un mot ordinaire).
+        let p = protect("we hold the bastion, then go to Bastion", "en", "fr");
+        assert_eq!(p.slots.len(), 1, "{:?}", p.text);
+        assert_eq!(restore(&p.text, &p), "we hold the bastion, then go to le Bastion");
+        // Lecteur dont la langue n'existe pas dans WoW (polonais) : nom anglais de son client.
+        let p = protect("Wir gehen nach Hochberg", "de", "pl");
+        assert_eq!(restore(&p.text, &p), "Wir gehen nach Highmountain");
+        // PNJ, factions et classes (0.17.8) ; mots courants homonymes laissés au modèle.
+        let p = protect("Thrall and the Argent Crusade need a druid", "en", "fr");
+        let out = restore(&p.text, &p);
+        assert!(out.contains("Croisade d'argent") && out.contains("druide"), "{out}");
+        let p = protect("the slime died in the pit, mist everywhere", "en", "fr");
+        assert!(p.slots.is_empty(), "{:?}", p.text);
+        // Des milliers de noms : rapide (bien moins d'une milliseconde par message).
+        let t = std::time::Instant::now();
+        for _ in 0..200 {
+            protect("lf healer for Molten Core then Black Rook Hold, pst", "en", "fr");
+        }
+        assert!(t.elapsed().as_millis() < 2000, "{:?}", t.elapsed());
     }
 
     #[test]

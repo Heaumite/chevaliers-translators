@@ -1,0 +1,599 @@
+# Royaumes de WoW (Europe et Amériques) : numéro du serveur (GUID « Player-<numéro>-… »),
+# nom, langue du royaume, région. Données tirées de LibRealmInfo (licence zlib, voir NOTICE-royaumes.txt).
+1	Lightbringer	enUS	US
+2	Cenarius	enUS	US
+3	Uther	enUS	US
+4	Kilrogg	enUS	US
+5	Proudmoore	enUS	US
+6	Hyjal	enUS	US
+7	Frostwolf	enUS	US
+8	Ner'zhul	enUS	US
+9	Kil'jaeden	enUS	US
+10	Blackrock	enUS	US
+11	Tichondrius	enUS	US
+12	Silver Hand	enUS	US
+13	Doomhammer	enUS	US
+14	Icecrown	enUS	US
+15	Deathwing	enUS	US
+16	Kel'Thuzad	enUS	US
+47	Eitrigg	enUS	US
+51	Garona	enUS	US
+52	Alleria	enUS	US
+53	Hellscream	enUS	US
+54	Blackhand	enUS	US
+55	Whisperwind	enUS	US
+56	Archimonde	enUS	US
+57	Illidan	enUS	US
+58	Stormreaver	enUS	US
+59	Mal'Ganis	enUS	US
+60	Stormrage	enUS	US
+61	Zul'jin	enUS	US
+62	Medivh	enUS	US
+63	Durotan	enUS	US
+64	Bloodhoof	enUS	US
+65	Khadgar	enUS	US
+66	Dalaran	enUS	US
+67	Elune	enUS	US
+68	Lothar	enUS	US
+69	Arthas	enUS	US
+70	Mannoroth	enUS	US
+71	Warsong	enUS	US
+72	Shattered Hand	enUS	US
+73	Bleeding Hollow	enUS	US
+74	Skullcrusher	enUS	US
+75	Argent Dawn	enUS	US
+76	Sargeras	enUS	US
+77	Azgalor	enUS	US
+78	Magtheridon	enUS	US
+79	Destromath	enUS	US
+80	Gorgonnash	enUS	US
+81	Dethecus	enUS	US
+82	Spinebreaker	enUS	US
+83	Bonechewer	enUS	US
+84	Dragonmaw	enUS	US
+85	Shadowsong	enUS	US
+86	Silvermoon	enUS	US
+87	Windrunner	enUS	US
+88	Cenarion Circle	enUS	US
+89	Nathrezim	enUS	US
+90	Terenas	enUS	US
+91	Burning Blade	enUS	US
+92	Gorefiend	enUS	US
+93	Eredar	enUS	US
+94	Shadowmoon	enUS	US
+95	Lightning's Blade	enUS	US
+96	Eonar	enUS	US
+97	Gilneas	enUS	US
+98	Kargath	enUS	US
+99	Llane	enUS	US
+100	Earthen Ring	enUS	US
+101	Laughing Skull	enUS	US
+102	Burning Legion	enUS	US
+103	Thunderlord	enUS	US
+104	Malygos	enUS	US
+105	Thunderhorn	enUS	US
+106	Aggramar	enUS	US
+107	Crushridge	enUS	US
+108	Stonemaul	enUS	US
+109	Daggerspine	enUS	US
+110	Stormscale	enUS	US
+111	Dunemaul	enUS	US
+112	Boulderfist	enUS	US
+113	Suramar	enUS	US
+114	Dragonblight	enUS	US
+115	Draenor	enUS	US
+116	Uldum	enUS	US
+117	Bronzebeard	enUS	US
+118	Feathermoon	enUS	US
+119	Bloodscalp	enUS	US
+120	Darkspear	enUS	US
+121	Azjol-Nerub	enUS	US
+122	Perenolde	enUS	US
+123	Eldre'Thalas	enUS	US
+124	Spirestone	enUS	US
+125	Shadow Council	enUS	US
+126	Scarlet Crusade	enUS	US
+127	Firetree	enUS	US
+128	Frostmane	enUS	US
+129	Gurubashi	enUS	US
+130	Smolderthorn	enUS	US
+131	Skywall	enUS	US
+151	Runetotem	enUS	US
+153	Moonrunner	enUS	US
+154	Detheroc	enUS	US
+155	Kalecgos	enUS	US
+156	Ursin	enUS	US
+157	Dark Iron	enUS	US
+158	Greymane	enUS	US
+159	Wildhammer	enUS	US
+160	Staghelm	enUS	US
+162	Emerald Dream	enUS	US
+163	Maelstrom	enUS	US
+164	Twisting Nether	enUS	US
+500	Aggramar	enUS	EU
+501	Arathor	enUS	EU
+502	Aszune	enUS	EU
+503	Azjol-Nerub	enUS	EU
+504	Bloodhoof	enUS	EU
+505	Doomhammer	enUS	EU
+506	Draenor	enUS	EU
+507	Dragonblight	enUS	EU
+508	Emerald Dream	enUS	EU
+509	Garona	frFR	EU
+510	Vol'jin	frFR	EU
+511	Sunstrider	enUS	EU
+512	Arak-arahm	frFR	EU
+513	Twilight's Hammer	enUS	EU
+515	Zenedar	enUS	EU
+516	Forscherliga	deDE	EU
+517	Medivh	frFR	EU
+518	Agamaggan	enUS	EU
+519	Al'Akir	enUS	EU
+521	Bladefist	enUS	EU
+522	Bloodscalp	enUS	EU
+523	Burning Blade	enUS	EU
+524	Burning Legion	enUS	EU
+525	Crushridge	enUS	EU
+526	Daggerspine	enUS	EU
+527	Deathwing	enUS	EU
+528	Dragonmaw	enUS	EU
+529	Dunemaul	enUS	EU
+531	Dethecus	deDE	EU
+533	Sinstralis	frFR	EU
+535	Durotan	deDE	EU
+536	Argent Dawn	enUS	EU
+537	Kirin Tor	frFR	EU
+538	Dalaran	frFR	EU
+539	Archimonde	frFR	EU
+540	Elune	frFR	EU
+541	Illidan	frFR	EU
+542	Hyjal	frFR	EU
+543	Kael'thas	frFR	EU
+544	Ner’zhul	frFR	EU
+545	Cho’gall	frFR	EU
+546	Sargeras	frFR	EU
+547	Runetotem	enUS	EU
+548	Shadowsong	enUS	EU
+549	Silvermoon	enUS	EU
+550	Stormrage	enUS	EU
+551	Terenas	enUS	EU
+552	Thunderhorn	enUS	EU
+553	Turalyon	enUS	EU
+554	Ravencrest	enUS	EU
+556	Shattered Hand	enUS	EU
+557	Skullcrusher	enUS	EU
+558	Spinebreaker	enUS	EU
+559	Stormreaver	enUS	EU
+560	Stormscale	enUS	EU
+561	Earthen Ring	enUS	EU
+562	Alexstrasza	deDE	EU
+563	Alleria	deDE	EU
+564	Antonidas	deDE	EU
+565	Baelgun	deDE	EU
+566	Blackhand	deDE	EU
+567	Gilneas	deDE	EU
+568	Kargath	deDE	EU
+569	Khaz'goroth	deDE	EU
+570	Lothar	deDE	EU
+571	Madmortem	deDE	EU
+572	Malfurion	deDE	EU
+573	Zuluhed	deDE	EU
+574	Nozdormu	deDE	EU
+575	Perenolde	deDE	EU
+576	Die Silberne Hand	deDE	EU
+577	Aegwynn	deDE	EU
+578	Arthas	deDE	EU
+579	Azshara	deDE	EU
+580	Blackmoore	deDE	EU
+581	Blackrock	deDE	EU
+582	Destromath	deDE	EU
+583	Eredar	deDE	EU
+584	Frostmourne	deDE	EU
+585	Frostwolf	deDE	EU
+586	Gorgonnash	deDE	EU
+587	Gul'dan	deDE	EU
+588	Kel'Thuzad	deDE	EU
+589	Kil'jaeden	deDE	EU
+590	Mal'Ganis	deDE	EU
+591	Mannoroth	deDE	EU
+592	Zirkel des Cenarius	deDE	EU
+593	Proudmoore	deDE	EU
+594	Nathrezim	deDE	EU
+600	Dun Morogh	deDE	EU
+601	Aman'thul	deDE	EU
+602	Sen'jin	deDE	EU
+604	Thrall	deDE	EU
+605	Theradras	deDE	EU
+606	Genjuros	enUS	EU
+607	Balnazzar	enUS	EU
+608	Anub'arak	deDE	EU
+609	Wrathbringer	deDE	EU
+610	Onyxia	deDE	EU
+611	Nera'thor	deDE	EU
+612	Nefarian	deDE	EU
+613	Kult der Verdammten	deDE	EU
+614	Das Syndikat	deDE	EU
+615	Terrordar	deDE	EU
+616	Krag'jin	deDE	EU
+617	Der Rat von Dalaran	deDE	EU
+618	Nordrassil	enUS	EU
+619	Hellscream	enUS	EU
+621	Laughing Skull	enUS	EU
+622	Magtheridon	enUS	EU
+623	Quel'Thalas	enUS	EU
+624	Neptulon	enUS	EU
+625	Twisting Nether	enUS	EU
+626	Ragnaros	enUS	EU
+627	The Maelstrom	enUS	EU
+628	Sylvanas	enUS	EU
+629	Vashj	enUS	EU
+630	Bloodfeather	enUS	EU
+631	Darksorrow	enUS	EU
+632	Frostwhisper	enUS	EU
+633	Kor'gall	enUS	EU
+635	Defias Brotherhood	enUS	EU
+636	The Venture Co	enUS	EU
+637	Lightning's Blade	enUS	EU
+638	Haomarush	enUS	EU
+639	Xavius	enUS	EU
+640	Khaz Modan	frFR	EU
+641	Drek'Thar	frFR	EU
+642	Rashgarroth	frFR	EU
+643	Throk'Feroth	frFR	EU
+644	Conseil des Ombres	frFR	EU
+645	Varimathras	frFR	EU
+646	Hakkar	enUS	EU
+647	Les Sentinelles	frFR	EU
+1067	Cho'gall	enUS	US
+1068	Gul'dan	enUS	US
+1069	Kael'thas	enUS	US
+1070	Alexstrasza	enUS	US
+1071	Kirin Tor	enUS	US
+1072	Ravencrest	enUS	US
+1075	Balnazzar	enUS	US
+1080	Khadgar	enUS	EU
+1081	Bronzebeard	enUS	EU
+1082	Kul Tiras	enUS	EU
+1083	Chromaggus	enUS	EU
+1084	Dentarg	enUS	EU
+1085	Moonglade	enUS	EU
+1086	La Croisade écarlate	frFR	EU
+1087	Executus	enUS	EU
+1088	Trollbane	enUS	EU
+1089	Mazrigos	enUS	EU
+1090	Talnivarr	enUS	EU
+1091	Emeriss	enUS	EU
+1092	Drak'thul	enUS	EU
+1093	Ahn'Qiraj	enUS	EU
+1096	Scarshield Legion	enUS	EU
+1097	Ysera	deDE	EU
+1098	Malygos	deDE	EU
+1099	Rexxar	deDE	EU
+1104	Anetheron	deDE	EU
+1105	Nazjatar	deDE	EU
+1106	Tichondrius	deDE	EU
+1117	Steamwheedle Cartel	enUS	EU
+1118	Die ewige Wacht	deDE	EU
+1119	Die Todeskrallen	deDE	EU
+1121	Die Arguswacht	deDE	EU
+1122	Uldaman	frFR	EU
+1123	Eitrigg	frFR	EU
+1127	Confrérie du Thorium	frFR	EU
+1128	Azshara	enUS	US
+1129	Agamaggan	enUS	US
+1130	Lightninghoof	enUS	US
+1131	Nazjatar	enUS	US
+1132	Malfurion	enUS	US
+1136	Aegwynn	enUS	US
+1137	Akama	enUS	US
+1138	Chromaggus	enUS	US
+1139	Draka	enUS	US
+1140	Drak'thul	enUS	US
+1141	Garithos	enUS	US
+1142	Hakkar	enUS	US
+1143	Khaz Modan	enUS	US
+1145	Mug'thol	enUS	US
+1146	Korgath	enUS	US
+1147	Kul Tiras	enUS	US
+1148	Malorne	enUS	US
+1151	Rexxar	enUS	US
+1154	Thorium Brotherhood	enUS	US
+1165	Arathor	enUS	US
+1173	Madoran	enUS	US
+1175	Trollbane	enUS	US
+1182	Muradin	enUS	US
+1184	Vek'nilash	enUS	US
+1185	Sen'jin	enUS	US
+1190	Baelgun	enUS	US
+1258	Duskwood	enUS	US
+1259	Zuluhed	enUS	US
+1260	Steamwheedle Cartel	enUS	US
+1262	Norgannon	enUS	US
+1263	Thrall	enUS	US
+1264	Anetheron	enUS	US
+1265	Turalyon	enUS	US
+1266	Haomarush	enUS	US
+1267	Scilla	enUS	US
+1268	Ysondre	enUS	US
+1270	Ysera	enUS	US
+1271	Dentarg	enUS	US
+1276	Andorhal	enUS	US
+1277	Executus	enUS	US
+1278	Dalvengyr	enUS	US
+1280	Black Dragonflight	enUS	US
+1282	Altar of Storms	enUS	US
+1283	Uldaman	enUS	US
+1284	Aerie Peak	enUS	US
+1285	Onyxia	enUS	US
+1286	Demon Soul	enUS	US
+1287	Gnomeregan	enUS	US
+1288	Anvilmar	enUS	US
+1289	The Venture Co	enUS	US
+1290	Sentinels	enUS	US
+1291	Jaedenar	enUS	US
+1292	Tanaris	enUS	US
+1293	Alterac Mountains	enUS	US
+1294	Undermine	enUS	US
+1295	Lethon	enUS	US
+1296	Blackwing Lair	enUS	US
+1297	Arygos	enUS	US
+1298	Vek'nilash	enUS	EU
+1299	Boulderfist	enUS	EU
+1300	Frostmane	enUS	EU
+1301	Outland	enUS	EU
+1303	Grim Batol	enUS	EU
+1304	Jaedenar	enUS	EU
+1305	Kazzak	enUS	EU
+1306	Tarren Mill	enUS	EU
+1307	Chamber of Aspects	enUS	EU
+1308	Ravenholdt	enUS	EU
+1309	Pozzo dell'Eternità	itIT	EU
+1310	Eonar	enUS	EU
+1311	Kilrogg	enUS	EU
+1312	Aerie Peak	enUS	EU
+1313	Wildhammer	enUS	EU
+1314	Saurfang	enUS	EU
+1316	Nemesis	itIT	EU
+1317	Darkmoon Faire	enUS	EU
+1318	Vek'lor	deDE	EU
+1319	Mug'thol	deDE	EU
+1320	Taerar	deDE	EU
+1321	Dalvengyr	deDE	EU
+1322	Rajaxx	deDE	EU
+1323	Ulduar	deDE	EU
+1324	Malorne	deDE	EU
+1326	Der Abyssische Rat	deDE	EU
+1327	Der Mithrilorden	deDE	EU
+1328	Tirion	deDE	EU
+1330	Ambossar	deDE	EU
+1331	Suramar	frFR	EU
+1332	Krasus	frFR	EU
+1333	Die Nachtwache	deDE	EU
+1334	Arathi	frFR	EU
+1335	Ysondre	frFR	EU
+1336	Eldre'Thalas	frFR	EU
+1337	Culte de la Rive noire	frFR	EU
+1342	Echo Isles	enUS	US
+1344	The Forgotten Coast	enUS	US
+1345	Fenris	enUS	US
+1346	Anub'arak	enUS	US
+1347	Blackwater Raiders	enUS	US
+1348	Vashj	enUS	US
+1349	Korialstrasz	enUS	US
+1350	Misha	enUS	US
+1351	Darrowmere	enUS	US
+1352	Ravenholdt	enUS	US
+1353	Bladefist	enUS	US
+1354	Shu'halo	enUS	US
+1355	Winterhoof	enUS	US
+1356	Sisters of Elune	enUS	US
+1357	Maiev	enUS	US
+1358	Rivendare	enUS	US
+1359	Nordrassil	enUS	US
+1360	Tortheldrin	enUS	US
+1361	Cairne	enUS	US
+1362	Drak'Tharon	enUS	US
+1363	Antonidas	enUS	US
+1364	Shandris	enUS	US
+1365	Moon Guard	enUS	US
+1367	Nazgrel	enUS	US
+1368	Hydraxis	enUS	US
+1369	Wyrmrest Accord	enUS	US
+1370	Farstriders	enUS	US
+1371	Borean Tundra	enUS	US
+1372	Quel'dorei	enUS	US
+1373	Garrosh	enUS	US
+1374	Mok'Nathal	enUS	US
+1375	Nesingwary	enUS	US
+1377	Drenden	enUS	US
+1378	Dun Modr	esES	EU
+1379	Zul'jin	esES	EU
+1380	Uldum	esES	EU
+1381	C'Thun	esES	EU
+1382	Sanguino	esES	EU
+1383	Shen'dralar	esES	EU
+1384	Tyrande	esES	EU
+1385	Exodar	esES	EU
+1386	Minahonda	esES	EU
+1387	Los Errantes	esES	EU
+1388	Lightbringer	enUS	EU
+1389	Darkspear	enUS	EU
+1391	Alonsus	enUS	EU
+1392	Burning Steppes	enUS	EU
+1393	Bronze Dragonflight	enUS	EU
+1394	Anachronos	enUS	EU
+1395	Colinas Pardas	esES	EU
+1400	Un'Goro	deDE	EU
+1401	Garrosh	deDE	EU
+1404	Area 52	deDE	EU
+1405	Todeswache	deDE	EU
+1406	Arygos	deDE	EU
+1407	Teldrassil	deDE	EU
+1408	Norgannon	deDE	EU
+1409	Lordaeron	deDE	EU
+1413	Aggra (Português)	enUS	EU
+1415	Terokkar	enUS	EU
+1416	Blade's Edge	enUS	EU
+1417	Azuremyst	enUS	EU
+1425	Drakkari	esMX	US
+1427	Ragnaros	esMX	US
+1428	Quel'Thalas	esMX	US
+1549	Azuremyst	enUS	US
+1555	Auchindoun	enUS	US
+1556	Coilfang	enUS	US
+1557	Shattered Halls	enUS	US
+1558	Blood Furnace	enUS	US
+1559	The Underbog	enUS	US
+1563	Terokkar	enUS	US
+1564	Blade's Edge	enUS	US
+1565	Exodar	enUS	US
+1566	Area 52	enUS	US
+1567	Velen	enUS	US
+1570	The Scryers	enUS	US
+1572	Zangarmarsh	enUS	US
+1576	Fizzcrank	enUS	US
+1578	Ghostlands	enUS	US
+1579	Grizzly Hills	enUS	US
+1581	Galakrond	enUS	US
+1582	Dawnbringer	enUS	US
+1587	Hellfire	enUS	EU
+1588	Ghostlands	enUS	EU
+1589	Nagrand	enUS	EU
+1595	The Sha'tar	enUS	EU
+1596	Karazhan	enUS	EU
+1597	Auchindoun	enUS	EU
+1598	Shattered Halls	enUS	EU
+1602	Гордунни	ruRU	EU
+1603	Король-лич	ruRU	EU
+1604	Свежеватель Душ	ruRU	EU
+1605	Страж Смерти	ruRU	EU
+1606	Sporeggar	enUS	EU
+1607	Nethersturm	deDE	EU
+1608	Shattrath	deDE	EU
+1609	Подземье	ruRU	EU
+1610	Седогрив	ruRU	EU
+1611	Festung der Stürme	deDE	EU
+1612	Echsenkessel	deDE	EU
+1613	Blutkessel	deDE	EU
+1614	Галакронд	ruRU	EU
+1615	Ревущий фьорд	ruRU	EU
+1616	Разувий	ruRU	EU
+1617	Ткач Смерти	ruRU	EU
+1618	Die Aldor	deDE	EU
+1619	Das Konsortium	deDE	EU
+1620	Chants éternels	frFR	EU
+1621	Marécage de Zangar	frFR	EU
+1622	Temple noir	frFR	EU
+1623	Дракономор	ruRU	EU
+1624	Naxxramas	frFR	EU
+1625	Борейская тундра	ruRU	EU
+1626	Les Clairvoyants	frFR	EU
+1922	Азурегос	ruRU	EU
+1923	Ясеневый лес	ruRU	EU
+1924	Пиратская Бухта	ruRU	EU
+1925	Вечная Песня	ruRU	EU
+1926	Термоштепсель	ruRU	EU
+1927	Гром	ruRU	EU
+1928	Голдринн	ruRU	EU
+1929	Черный Шрам	ruRU	EU
+3207	Goldrinn	ptBR	US
+3208	Nemesis	ptBR	US
+3209	Azralon	ptBR	US
+3210	Tol Barad	ptBR	US
+3234	Gallywix	ptBR	US
+3721	Caelestrasz	enUS	US
+3722	Aman'Thul	enUS	US
+3723	Barthilas	enUS	US
+3724	Thaurissan	enUS	US
+3725	Frostmourne	enUS	US
+3726	Khaz'goroth	enUS	US
+3733	Dreadmaul	enUS	US
+3734	Nagrand	enUS	US
+3735	Dath'Remar	enUS	US
+3736	Jubei'Thos	enUS	US
+3737	Gundrak	enUS	US
+3738	Saurfang	enUS	US
+4372	Atiesh	enUS	US
+4373	Mzrael	enUS	US
+4374	Old Blanchy	enUS	US
+4376	Azuresong	enUS	US
+4384	Mankrik	enUS	US
+4385	Pagle	enUS	US
+4386	Deviate Delight	enUS	US
+4387	Thunderfury	enUS	US
+4388	Westfall	enUS	US
+4395	Whitemane	enUS	US
+4396	Fairbanks	enUS	US
+4397	Blaumeux	enUS	US
+4398	Bigglesworth	enUS	US
+4399	Kurinaxx	enUS	US
+4406	Herod	enUS	US
+4407	Thalnos	enUS	US
+4408	Faerlina	enUS	US
+4409	Stalegg	enUS	US
+4410	Skeram	enUS	US
+4440	Everlook	deDE	EU
+4441	Auberdine	frFR	EU
+4442	Lakeshire	deDE	EU
+4452	Хроми	ruRU	EU
+4453	Pyrewood Village	enUS	EU
+4455	Razorfen	deDE	EU
+4456	Nethergarde Keep	enUS	EU
+4458	Mirage Raceway	enUS	EU
+4463	Heartstriker	deDE	EU
+4464	Sulfuron	frFR	EU
+4465	Golemagg	enUS	EU
+4466	Patchwerk	deDE	EU
+4467	Firemaw	enUS	EU
+4474	Пламегор	ruRU	EU
+4475	Shazzrah	enUS	EU
+4476	Gehennas	enUS	EU
+4477	Venoxis	deDE	EU
+4478	Razorgore	enUS	EU
+4647	Grobbulus	enUS	US
+4648	Bloodsail Buccaneers	enUS	US
+4667	Remulos	enUS	US
+4669	Arugal	enUS	US
+4670	Yojamba	enUS	US
+4676	Zandalar Tribe	enUS	EU
+4678	Hydraxian Waterlords	enUS	EU
+4695	Rattlegore	enUS	US
+4696	Smolderweb	enUS	US
+4698	Incendius	enUS	US
+4699	Kromcrush	enUS	US
+4700	Kirtonos	enUS	US
+4701	Mograine	enUS	EU
+4702	Gandling	enUS	EU
+4703	Amnennar	frFR	EU
+4704	Змейталак	ruRU	EU
+4705	Stonespire	enUS	EU
+4706	Flamelash	enUS	EU
+4714	Thunderfury	enUS	US
+4715	Anathema	enUS	US
+4716	Arcanite Reaper	enUS	US
+4726	Sulfuras	enUS	US
+4727	Windseeker	enUS	US
+4728	Benediction	enUS	US
+4729	Netherwind	enUS	US
+4731	Earthfury	enUS	US
+4732	Heartseeker	enUS	US
+4737	Sul'thraze	ptBR	US
+4739	Felstriker	enUS	US
+4741	Noggenfogger	enUS	EU
+4742	Ashbringer	enUS	EU
+4743	Skullflame	enUS	EU
+4744	Finkle	frFR	EU
+4745	Transcendence	deDE	EU
+4746	Bloodfang	enUS	EU
+4749	Earthshaker	enUS	EU
+4751	Dragonfang	enUS	EU
+4754	Рок-Делар	ruRU	EU
+4755	Dreadmist	enUS	EU
+4756	Dragon's Call	deDE	EU
+4757	Ten Storms	enUS	EU
+4758	Judgement	enUS	EU
+4759	Celebras	deDE	EU
+4763	Heartstriker	deDE	EU
+4766	Вестник Рока	ruRU	EU
+4801	Loatheb	esMX	US
+4813	Mandokir	esES	EU

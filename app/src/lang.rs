@@ -86,6 +86,14 @@ const WORDS: &[(&str, &str)] = &[
 /// Mots courants du chat de jeu ajoutés en 0.13.3 (« great job » restait non traduit : aucun de
 /// ses mots n'était connu). Même règle : un mot partagé compte pour chaque langue.
 const MORE_WORDS: &[(&str, &str)] = &[
+    // 0.17.7 : mots du chat qui manquaient (« ja klar », « sto arrivando », « da sigur »...).
+    ("de", "klar alles komme kommt bin gleich sofort moment warte wartet bitte schnell"),
+    ("it", "arrivo arrivando arriva subito aspetta aspettate andiamo sto stai sei siamo"),
+    ("es", "llego llegando espera esperad rápido ahorita oye vale"),
+    ("fr", "arrive arrivé j'arrive attends attendez vite tkt jsp mdr bon courage"),
+    ("ro", "sigur bine mersi vin acum aștept astept repede hai"),
+    ("pl", "zaraz czekaj chwila szybko idę ide"),
+    ("pt", "espera chegando rápido beleza"),
     ("en", "invite invites great job nice well done thats that's wow awesome amazing omg lmao haha hahaha gj wp gratz congrats grats thx tyvm ty sry soz idk idc ikr imo tbh btw anyway anyways guess gonna wanna gotta lemme kinda sorta yall y'all ya yo sup man men woman kill killed die died dead boss mob mobs pull pulled wipe wiped carry carried sell selling buy buying cheap free fast slow easy hard old young first last next best worst big small new long short high low left right still yet ever since until after before during while over under again almost already alone together team guild party member members player players server realm horde alliance level levels mount mounts achievement achievements spot spawn rare elite drop drops item items key keys run runs need needs want wants anybody somebody everyone someone whats what's where's who's how's it's he's she's we're they're you're i'll you'll we'll i've you've i'd didn't doesn't isn't aren't wasn't won't wouldn't couldn't shouldn't haven't hasn't ok then stuff thing things life time times day days week year hour hours minute game games play playing played"),
     ("de", "danke schön super toll geil krass gut gemacht gerne leider genau stimmt jetzt heute morgen gestern schon noch mehr weniger viel viele wenig nichts alles jeder jemand niemand mein dein sein unser euer hab habe haben hast kein keine nix bitteschön tschüss moin servus na ne nee jo jup ok lass lasst komm kommt geht gehen gehe machen mach macht spielen spiel spieler gilde boss kaputt tot gestorben schnell langsam einfach schwer neu alt groß klein erste letzte nächste beste"),
     ("es", "gracias genial bien hecho bueno buena vale venga vamos claro jaja jajaja jeje tío tia hermano amigo amigos ahora hoy mañana ayer ya aún más menos mucho muchos poco nada todo alguien nadie mi tu su nuestro tengo tienes tiene hay hacer hago juego jugar jugador hermandad jefe muerto rápido lento fácil difícil nuevo viejo grande pequeño primero último siguiente mejor peor"),
@@ -368,16 +376,74 @@ fn lang_code(code: &str) -> &'static str {
 
 /// Langue de chaque joueur, apprise sur ses messages : départage les messages incertains, et
 /// donne la langue cible d'une réponse (Trad:AUTO).
+///
+/// 0.17.7 : après plusieurs messages nets qui concordent (`SETTLE_AFTER`, aux deux tiers au
+/// moins), la langue du joueur est **établie** : elle tranche ses messages incertains ou courts
+/// (« ok », « tak »), et elle est gardée sur disque (`langues-joueurs.tsv`) pour les sessions
+/// suivantes. Un message net dans une autre langue reste dans la sienne ; si le joueur change
+/// vraiment de langue, la nouvelle s'établit à son tour.
 #[derive(Default)]
 pub struct Speakers {
     by_name: HashMap<String, VecDeque<&'static str>>,
+    /// Derniers messages nets de chaque joueur (confiance d'au moins `UNSURE`).
+    sure: HashMap<String, VecDeque<&'static str>>,
+    settled: HashMap<String, &'static str>,
+    file: Option<std::path::PathBuf>,
+}
+
+/// Messages nets concordants pour établir la langue d'un joueur.
+pub const SETTLE_AFTER: usize = 3;
+/// Joueurs gardés sur disque au plus.
+const SETTLED_MAX: usize = 20_000;
+
+/// Langue la plus fréquente d'une suite, et son nombre.
+fn majority(q: &VecDeque<&'static str>) -> Option<(&'static str, usize)> {
+    let mut best: Option<(&'static str, usize)> = None;
+    for l in q {
+        let n = q.iter().filter(|x| *x == l).count();
+        if best.is_none_or(|(_, b)| n > b) {
+            best = Some((l, n));
+        }
+    }
+    best
+}
+
+fn read_settled(path: &std::path::Path) -> HashMap<String, &'static str> {
+    std::fs::read_to_string(path)
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| {
+            let (k, v) = l.split_once('\t')?;
+            let code = LANGS.iter().find(|c| **c == v.trim())?;
+            (!k.is_empty()).then(|| (k.to_string(), *code))
+        })
+        .collect()
 }
 
 impl Speakers {
     /// Langue retenue pour un message de `who` lu par un client en `client`, et mémorisée.
     pub fn observe(&mut self, who: &str, text: &str, client: &str) -> Detected {
+        self.observe_with(who, text, client, None)
+    }
+
+    /// Même chose, avec la langue du royaume du joueur quand elle est connue (0.17.7, numéro du
+    /// royaume dans son identifiant) : faute d'historique du joueur, elle départage les messages
+    /// incertains, et donne une langue à un message court sans indice net (« ja klar », « tak »),
+    /// jamais à du jargon seul.
+    pub fn observe_with(&mut self, who: &str, text: &str, client: &str, realm: Option<&'static str>) -> Detected {
         let d = detect(text);
-        let known = self.language_of(who);
+        let known = self.language_of(who).or(realm);
+        let d = match (&d, known) {
+            (Detected::Neutral, Some(k)) if k != client && !client_plausible(text, client) => {
+                let sc = scores(text);
+                let top = sc.first().map_or(0.0, |s| s.1);
+                match sc.iter().find(|(x, _)| *x == k) {
+                    Some((_, s)) if top >= 0.3 && *s >= top * 0.6 => Detected::Lang(k, 0.3),
+                    _ => d,
+                }
+            }
+            _ => d,
+        };
         let out = match (&d, known) {
             // Message incertain qui peut être dans la langue du client : il l'est (rien à traduire).
             (Detected::Lang(l, c), _) if *c < UNSURE && *l != client && client_plausible(text, client) => {
@@ -402,12 +468,65 @@ impl Speakers {
                     q.pop_front();
                 }
             }
+            // Seuls les messages nets établissent une langue (0.17.7).
+            if c >= UNSURE {
+                let q = self.sure.entry(who.to_string()).or_default();
+                q.push_back(l);
+                if q.len() > 6 {
+                    q.pop_front();
+                }
+                self.settle(who);
+            }
         }
         out
     }
 
-    /// Langue la plus fréquente des derniers messages de `who`.
+    /// Langues établies gardées dans ce fichier : relues tout de suite, réécrites à chaque
+    /// nouvelle langue établie (fusionnées avec celles d'un autre jeu ouvert entre-temps).
+    pub fn attach_file(&mut self, path: std::path::PathBuf) {
+        for (k, v) in read_settled(&path) {
+            self.settled.entry(k).or_insert(v);
+        }
+        self.file = Some(path);
+    }
+
+    /// Langue établie d'un joueur (plusieurs messages concordants), s'il en a une.
+    pub fn settled_of(&self, who: &str) -> Option<&'static str> {
+        self.settled.get(who).copied()
+    }
+
+    fn settle(&mut self, who: &str) {
+        let Some(q) = self.sure.get(who) else { return };
+        let Some((top, n)) = majority(q) else { return };
+        if n < SETTLE_AFTER || n * 3 < q.len() * 2 || self.settled.get(who) == Some(&top) {
+            return;
+        }
+        // Changement d'une langue déjà établie : il en faut un peu plus.
+        if self.settled.contains_key(who) && n < SETTLE_AFTER + 1 {
+            return;
+        }
+        self.settled.insert(who.to_string(), top);
+        if let Some(path) = &self.file {
+            let mut all = read_settled(path);
+            all.extend(self.settled.iter().map(|(k, v)| (k.clone(), *v)));
+            let mut keys: Vec<&String> = all.keys().collect();
+            keys.sort();
+            let mut out = String::new();
+            for k in keys.into_iter().take(SETTLED_MAX) {
+                out.push_str(&format!("{k}\t{}\n", all[k]));
+            }
+            if let Some(d) = path.parent() {
+                let _ = std::fs::create_dir_all(d);
+            }
+            let _ = std::fs::write(path, out);
+        }
+    }
+
+    /// Langue de `who` : établie, sinon la plus fréquente de ses derniers messages.
     pub fn language_of(&self, who: &str) -> Option<&'static str> {
+        if let Some(l) = self.settled.get(who) {
+            return Some(l);
+        }
         let q = self.by_name.get(who)?;
         let mut best: Option<(&'static str, usize)> = None;
         for l in q {
@@ -540,6 +659,68 @@ mod tests {
         assert_eq!(detect("LF tank et heal pour Cœur du Magma, on part dans 10 min").code(), Some("fr"));
         assert_eq!(detect("LFM Molten Core, need 1 tank and 2 healers, PST").code(), Some("en"));
         assert_eq!(detect("Suche Gruppe für die Quest im Schlingendorntal, bin Stufe 38.").code(), Some("de"));
+    }
+
+    #[test]
+    fn a_players_language_is_settled_after_several_messages_and_kept_on_disk() {
+        let dir = std::env::temp_dir().join(format!("ct-langues-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let file = dir.join("langues-joueurs.tsv");
+        let mut s = Speakers::default();
+        s.attach_file(file.clone());
+        // Avant : un message court incertain, sans historique, n'est pas attribué.
+        assert_eq!(s.observe("lucia", "no se", "fr"), Detected::Neutral);
+        for m in ["hola a todos, alguien para la mazmorra?", "gracias por el grupo, buenas noches", "muchas gracias, nos vemos mañana en la banda"] {
+            assert_eq!(s.observe("lucia", m, "fr").code(), Some("es"));
+        }
+        assert_eq!(s.settled_of("lucia"), Some("es"));
+        // Établie : le message court suivant prend sa langue.
+        assert_eq!(s.observe("lucia", "no se", "fr").code(), Some("es"));
+        // Un message net dans une autre langue reste dans la sienne, sans défaire l'établie.
+        assert_eq!(s.observe("lucia", "thanks everyone for the group, see you tomorrow", "fr").code(), Some("en"));
+        assert_eq!(s.settled_of("lucia"), Some("es"));
+        // Gardée sur disque : une nouvelle session la connaît dès le premier message.
+        assert!(std::fs::read_to_string(&file).unwrap().contains("lucia\tes"));
+        let mut t = Speakers::default();
+        t.attach_file(file.clone());
+        assert_eq!(t.observe("lucia", "no se", "fr").code(), Some("es"));
+        // Deux messages ne suffisent pas.
+        let mut u = Speakers::default();
+        for m in ["hola a todos, alguien para la mazmorra?", "gracias por el grupo, buenas noches"] {
+            u.observe("pepe", m, "fr");
+        }
+        assert_eq!(u.settled_of("pepe"), None);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn the_realm_language_settles_short_and_uncertain_messages() {
+        // 0.17.7 : langue du royaume (numéro dans l'identifiant du joueur), faute d'historique.
+        let mut s = Speakers::default();
+        // « tak tak » : danois ou polonais à égalité ; joueur d'un royaume... polonais inexistant,
+        // mais un joueur déjà entendu en polonais l'emporte ; sans rien : danois.
+        assert_eq!(s.observe_with("Bo", "tak tak", "fr", None).code(), Some("da"));
+        // Mots du chat ajoutés : nets sans aide.
+        assert_eq!(detect("ja klar").code(), Some("de"));
+        assert_eq!(detect("da sigur").code(), Some("ro"));
+        assert_eq!(detect("sto arrivando").code(), Some("it"));
+        // « no se » : anglais, espagnol ou italien sans indice net (neutre) ; le royaume tranche.
+        assert_eq!(detect("no se"), Detected::Neutral);
+        assert_eq!(s.observe_with("Lucia", "no se", "fr", Some("es")).code(), Some("es"));
+        assert_eq!(s.observe_with("Gianni", "no se", "fr", Some("it")).code(), Some("it"));
+        // Sans royaume ni historique : toujours neutre (pas traduit).
+        assert_eq!(s.observe_with("Inconnu", "no se", "fr", None), Detected::Neutral);
+        // Royaume russe, cyrillique incertain : russe.
+        assert_eq!(s.observe_with("Ivan", "давай быстрее", "fr", Some("ru")).code(), Some("ru"));
+        // Jargon seul : jamais traduit, même avec un royaume.
+        assert_eq!(s.observe_with("Hans", "lf tank", "fr", Some("de")), Detected::Neutral);
+        // Message que le joueur lit déjà (client français) : jamais attribué au royaume.
+        assert_ne!(s.observe_with("Klaus", "j arrive", "fr", Some("de")).code(), Some("de"));
+        // L'historique du joueur passe avant le royaume.
+        for m in ["takk for gruppen, ha en fin kveld", "kan noen hjelpe meg med dette oppdraget?"] {
+            s.observe_with("Olav", m, "fr", Some("de"));
+        }
+        assert_eq!(s.observe_with("Olav", "vi trenger en til", "fr", Some("de")).code(), Some("no"));
     }
 
     #[test]

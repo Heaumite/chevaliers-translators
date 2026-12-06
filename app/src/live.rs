@@ -458,6 +458,8 @@ pub struct Live {
     /// Envois traduits en cours (numéro de demande de l'addon).
     sends: HashMap<u16, SendJob>,
     old_addon_hint: bool,
+    /// Langue du royaume de l'expéditeur du message en cours (0.17.7).
+    realm_hint: Option<&'static str>,
     occluded: bool,
     occluded_said: Option<Instant>,
     /// Dernier signe de vie de l'addon (chat miroir actif) ; `None` : addon sans signe de vie.
@@ -516,6 +518,7 @@ impl Live {
             tr: None,
             sends: HashMap::new(),
             old_addon_hint: false,
+            realm_hint: None,
             occluded: false,
             occluded_said: None,
             last_alive: None,
@@ -549,6 +552,10 @@ impl Live {
     pub fn enable_translation(&mut self, engine: Box<dyn Translator>, client: &'static str, own_too: bool) {
         let mut t = Tr::new(engine, client);
         t.own_too = own_too;
+        // Langues établies des joueurs, gardées d'une session à l'autre (0.17.7).
+        if !cfg!(test) {
+            t.speakers.attach_file(crate::fonts::cache_root().join("langues-joueurs.tsv"));
+        }
         self.tr = Some(t);
     }
 
@@ -1011,6 +1018,9 @@ impl Live {
                 }
             } else {
                 let (sender, msg) = text.split_once('\u{1F}').unwrap_or(("?", &text));
+                // Numéro du royaume de l'expéditeur (addon 0.17.7) : langue probable du joueur.
+                let (sender, realm) = crate::royaumes::split_sender(sender);
+                self.realm_hint = realm.and_then(crate::royaumes::language);
                 self.bodies.insert(id, (msg.to_string(), now));
                 // Bit de poids fort : message du joueur lui-même (addon 0.9).
                 let own = a.chan & 0x80 != 0 || a.chan == 4 || a.chan == 17;
@@ -1332,7 +1342,8 @@ impl Live {
         let Some(tr) = self.tr.as_mut() else { return };
         tr.stats.received += 1;
         let client = tr.client;
-        let d = tr.speakers.observe(&player_key(sender), msg, client);
+        let realm = self.realm_hint.take();
+        let d = tr.speakers.observe_with(&player_key(sender), msg, client, realm);
         let foreign = match d {
             Detected::Lang(l, _) => {
                 // Trad:AUTO : la langue des autres compte toujours ; celle du joueur seulement

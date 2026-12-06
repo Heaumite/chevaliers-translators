@@ -47,6 +47,7 @@ pub mod render;
 pub mod selftest;
 pub mod sha256;
 pub mod ttf;
+pub mod royaumes;
 pub mod ui;
 pub mod veille;
 #[cfg(windows)]

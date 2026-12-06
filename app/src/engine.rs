@@ -388,10 +388,18 @@ pub fn pick(queue: &VecDeque<Job>, free: usize, wave_ok: bool) -> Vec<usize> {
 }
 
 /// Comme `pick`, la fenêtre active donnée.
+///
+/// Plusieurs WoW (0.17.7) : les messages reçus d'une fenêtre de fond attendent tant que la
+/// fenêtre active en a à traduire, et passent un seul par vague : le modèle reste disponible pour
+/// la fenêtre active (moins de charge, pas de repli pour lenteur). Ceux qui attendent trop
+/// s'affichent tels quels. Les envois du joueur ne sont jamais retenus.
 pub fn pick_for(queue: &VecDeque<Job>, free: usize, wave_ok: bool, focus: usize) -> Vec<usize> {
     let mut idx: Vec<usize> = (0..queue.len()).collect();
     idx.sort_by_key(|&i| rank(&queue[i], focus));
+    let background = |j: &Job| focus != 0 && j.ask.game != focus && j.ask.priority == Priority::Received;
+    let front_waiting = queue.iter().any(|j| j.ask.priority == Priority::Received && !background(j));
     let mut out = Vec::new();
+    let mut bg = 0;
     for i in idx {
         if out.len() >= free {
             break;
@@ -399,10 +407,17 @@ pub fn pick_for(queue: &VecDeque<Job>, free: usize, wave_ok: bool, focus: usize)
         if queue[i].ask.priority == Priority::Received && !wave_ok {
             continue;
         }
+        if background(&queue[i]) {
+            if front_waiting || bg >= 1 {
+                continue;
+            }
+            bg += 1;
+        }
         out.push(i);
     }
     out
 }
+
 
 /// Messages reçus qui ne seraient plus prêts à temps (leur ligne s'affiche telle quelle).
 #[cfg(test)]
@@ -542,7 +557,28 @@ fn launch(cfg: &Config, plan: &Plan, pos: usize) -> Result<Running, (Failure, St
     if std::fs::read_to_string(&refused).is_ok_and(|t| t.lines().any(|l| l.trim() == exe_key)) {
         tuning.kv_cache_8bit = false;
     }
-    match start_server(cfg, &exe, &model, c, plan, &tuning, pos) {
+    // Brouillon (0.17.8) : le pack Europe sur la carte, avec le pack low comme brouillon, quand un
+    // test en jeu sur ce PC a montré qu'il traduit ainsi plus vite sans plus de baisse d'images
+    // par seconde (/chevaliers essai 4b-brouillon). Même traduction, mot pour mot.
+    if c.place == Place::Gpu
+        && c.model.id == catalog::ON_DEMAND[0].id
+        && catalog::installed_in(&cfg.models, &catalog::LOW_PACK)
+        && catalog::draft_better(&catalog::read_trials(), c.model.file)
+    {
+        tuning.draft = Some(cfg.models.join(catalog::LOW_PACK.file));
+        crate::say!("[traduction] {} avec le brouillon {} (plus rapide au test en jeu sur ce PC)", c.model.name, catalog::LOW_PACK.name);
+    }
+    let first = start_server(cfg, &exe, &model, c, plan, &tuning, pos);
+    // Pas la place pour le brouillon : le modèle seul, ce n'est pas un échec du modèle.
+    let first = match first {
+        Err((Failure::Memory, why)) if tuning.draft.is_some() => {
+            crate::say!("[traduction] brouillon sans la place ({why}) : {} seul", c.model.name);
+            tuning.draft = None;
+            start_server(cfg, &exe, &model, c, plan, &tuning, pos)
+        }
+        r => r,
+    };
+    match first {
         // Moteur qui refuse le cache 8 bits (attention « flash » indisponible) : relancé sans, et
         // retenu pour les prochaines fois. Ce n'est pas un échec du modèle.
         Err((Failure::Memory, why)) if tuning.kv_cache_8bit && crate::llama::kv_refused(&std::fs::read_to_string(&cfg.log).unwrap_or_default()) => {
@@ -1233,9 +1269,14 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        assert_eq!(pick_for(&q, 5, true, 2), vec![4, 3, 2, 0, 1]);
+        // 0.17.7 : la fenêtre active (2) a un message reçu en attente ; ceux du jeu 1 attendent.
+        assert_eq!(pick_for(&q, 5, true, 2), vec![4, 3, 2]);
         assert_eq!(pick_for(&q, 3, true, 1), vec![3, 4, 0]);
         assert_eq!(pick_for(&q, 5, true, 0), vec![3, 4, 0, 1, 2]);
+        // Rien à traduire pour la fenêtre active : un seul message de fond par vague.
+        let q: VecDeque<Job> = [in_game(1, Priority::Received, 900, 1), in_game(2, Priority::Received, 800, 1)].into_iter().collect();
+        assert_eq!(pick_for(&q, 4, true, 2), vec![0]);
+        assert_eq!(pick_for(&q, 4, true, 1), vec![0, 1]);
         // Un message reçu qui ne serait pas prêt avant 60 s n'est pas lancé.
         let expected = Duration::from_millis(1500);
         assert!(!too_late(&q[0], Instant::now(), expected));
@@ -1302,26 +1343,29 @@ mod tests {
 
     #[test]
     fn a_language_the_active_model_cannot_translate_switches_to_one_that_can() {
-        // 0.17.6 : EuroLLM 1.7B (6 langues) actif, message polonais : MiLMMT-46 4B, d'abord sur
-        // la carte s'il y tient, sinon sur le processeur ; rien si aucun modèle ne convient.
+        // 0.17.6 : modèle actif à 6 langues, message polonais : un modèle qui le traduit, d'abord
+        // sur la carte s'il y tient, sinon sur le processeur ; rien s'il n'y en a pas. Depuis la
+        // 0.17.8, tous les modèles traduisent les 23 langues : la bascule reste pour un modèle
+        // limité à quelques langues.
         use crate::plan::{estimate, tests_support::pc, Conditions};
         assert!(catalog::Langs::Low.covers("de", "fr") && !catalog::Langs::Low.covers("pl", "fr"));
         assert!(catalog::Langs::All.covers("pl", "fr"));
+        assert!(catalog::all().all(|m| m.langs.covers("pl", "fr")));
         let h = pc("AMD Radeon RX 6950 XT", 0x1002, 16, 8);
         let p = estimate(&h, &|_| None, &catalog::Trials::new(), Conditions { size: Some((3840, 1600)), ..Conditions::worst() });
         let label = |i: Option<usize>| i.and_then(|i| p.step(i)).map(|c| format!("{}/{}", c.model.id, c.place.code()));
-        let low = (0..p.chain.len()).find(|&i| p.step(i).is_some_and(|c| c.model.id == "eurollm-1.7b" && c.place == Place::Gpu)).unwrap();
+        let low = (0..p.chain.len()).find(|&i| p.step(i).is_some_and(|c| c.model.id == "milmmt-46-1b")).unwrap();
         let all = |_: &Candidate| true;
         let never = |_: &str| false;
         let gpu = detour_target(&p, low, "pl", "fr", &all, Some(16 * crate::hw::GIB), &never);
         assert_eq!(label(gpu).as_deref(), Some("milmmt-46-4b/gpu"));
         // Pas la place sur la carte : sur le processeur.
         assert_eq!(label(detour_target(&p, low, "pl", "fr", &all, Some(crate::hw::GIB), &never)).as_deref(), Some("milmmt-46-4b/cpu"));
-        // Modèle de détour en échec récent : écarté.
-        let banned = |l: &str| l.contains("MiLMMT");
-        assert_eq!(detour_target(&p, low, "pl", "fr", &all, Some(crate::hw::GIB), &banned), None);
-        // Seul EuroLLM installé : pas de détour.
-        let only_low = |c: &Candidate| c.model.id == "eurollm-1.7b";
+        // Modèle de bascule en échec récent : écarté.
+        let banned = |l: &str| l.contains("4B");
+        assert_eq!(detour_target(&p, low, "pl", "fr", &all, Some(crate::hw::GIB), &banned).and_then(|i| p.step(i)).map(|c| c.model.id), Some("milmmt-46-1b"));
+        // Seul le pack low installé : il ne bascule pas sur lui-même.
+        let only_low = |c: &Candidate| c.model.id == "milmmt-46-1b" && c.place == p.step(low).unwrap().place;
         assert_eq!(detour_target(&p, low, "pl", "fr", &only_low, None, &never), None);
     }
 

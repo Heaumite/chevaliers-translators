@@ -249,3 +249,18 @@ l'écran (DwmFlush une fois par passage).
 **0.17.6 (23/11)** : place réelle des lignes posées sur une ligne secrète de WoW (plus de
 chevauchement en raid) ; bascule automatique sur un modèle qui traduit une langue que le modèle
 actif ne connaît pas (EuroLLM 1.7B : 6 langues), retour une minute après.
+
+**0.17.7 (06/12)** : tout le chat lisible redessiné aussi en combat et pendant le verrouillage ;
+langue probable du joueur par son royaume (numéro dans son identifiant, liste LibRealmInfo) ;
+langue établie après 3 messages concordants, gardée sur disque ; remontée du modèle en 15 s de
+place libre (attente après saturation 1 à 10 min) ; plusieurs WoW : messages de la fenêtre active
+d'abord, fenêtres de fond un message par vague et capture ralentie.
+
+**0.17.9 (06/12)** : paliers MiLMMT-46 : pack low 1B, pack moyen 4B, pack high 12B (6,5 Go,
+depuis Hugging Face ; téléchargé seulement s'il sert, temps estimés à mesurer par
+`/chevaliers essai 12b`).
+
+**0.17.8 (06/12)** : pack low MiLMMT-46 1B (COMET 81,6 contre 72,9 pour EuroLLM 1.7B, 0,70 Go,
+23 langues) ; brouillon du pack Europe par le pack low (décodage spéculatif, traduction
+identique), utilisé après un test en jeu meilleur ; dictionnaire de 20 000 noms du jeu (zones,
+lieux, donjons, boss, PNJ, factions, classes, races) dans les 7 langues du client.

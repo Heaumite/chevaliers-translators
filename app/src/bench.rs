@@ -819,7 +819,11 @@ pub fn run(o: &Options) -> Result<bool, String> {
     let place = if o.cpu { Place::Cpu } else { Place::Gpu };
     let threads = o.threads.unwrap_or_else(|| crate::catalog::cpu_threads(&hw));
     let stem = o.model.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
-    let file_name = o.model.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    let mut file_name = o.model.file_name().map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    // Avec brouillon (0.17.8) : noté à part, comparé au modèle seul par l'application.
+    if o.tuning.draft.is_some() && !o.cpu {
+        file_name = crate::catalog::draft_key(&file_name);
+    }
     let tuning_tag = if o.cpu {
         "proc".to_string()
     } else if o.tuning == Tuning::gentle() {

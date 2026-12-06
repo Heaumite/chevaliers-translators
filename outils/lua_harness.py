@@ -1062,10 +1062,12 @@ def mock(root, binary):
         g.ADD(f"ligne {i}", "SAY")
     collect("apres")
     assert g.OFFICIAL_ALPHA() == 0, "texte officiel toujours visible une fois la ligne secrète sortie"
-    # Verrouillage du chat : texte officiel.
+    # Verrouillage du chat (0.17.7) : les lignes lisibles restent redessinées par l'application
+    # (avant : tout le texte officiel).
     g.LOCKDOWN = True
-    collect("verrou")
-    assert g.OFFICIAL_ALPHA() == 1, "texte officiel non rétabli (verrouillage)"
+    out = feed(collect("verrou"), os.path.join(work, "verrou"))
+    assert g.OFFICIAL_ALPHA() == 0, "texte officiel rétabli pendant le verrouillage"
+    assert "texte officiel (verrouillage ou ligne secrète)" not in out, out
     g.LOCKDOWN = False
     collect("fin-verrou")
     assert g.OFFICIAL_ALPHA() == 0
@@ -1329,7 +1331,7 @@ def mock(root, binary):
     gf = g.ChevaliersTranslatorsGuide
     assert gf is not None and gf.shown, "guide non affiché"
     assert "toutes les versions de World of Warcraft" in gf.about.text, "texte du guide"
-    assert gf.music.url == "https://www.youtube.com/watch?v=yvU-hxWE3VA" and gf.music.text == gf.music.url, "lien de la musique"
+    assert gf.music.url == "https://www.youtube.com/watch?v=KzwXwlVVSvE" and gf.music.text == gf.music.url, "lien du guide d'installation de l'addon"
     assert gf.repo.url == "https://github.com/Heaumite/chevaliers-translators", "lien du dépôt"
     assert gf.warnings == 1, "addon incompatible absent du guide"
     assert g.ChevaliersTranslatorsDB.guideSeen == 4

@@ -88,6 +88,8 @@ h1, h2, h3 { font-family: var(--display); font-weight: normal; color: var(--or-c
 .t-bleu { background-color: #2f78d6; background-image: radial-gradient(rgba(0, 0, 0, 0.28) 1.1px, transparent 1.5px); background-size: 6px 6px; }
 .t-jaune { background-color: #e3c13a; background-image: radial-gradient(rgba(0, 0, 0, 0.28) 1.1px, transparent 1.5px); background-size: 6px 6px; }
 .t-violet { background-color: #9b45e0; background-image: radial-gradient(rgba(0, 0, 0, 0.28) 1.1px, transparent 1.5px); background-size: 6px 6px; }
+/* Pack high (0.17.9) : de gueules. */
+.t-rouge { background-color: #c4161c; background-image: radial-gradient(rgba(0, 0, 0, 0.28) 1.1px, transparent 1.5px); background-size: 6px 6px; }
 /* Modèle plus gros que la place pendant le jeu : sa couleur, rayée (pris quand WoW laisse la place). */
 .juste { background-image: repeating-linear-gradient(-45deg, rgba(0, 0, 0, 0.5) 0 3px, transparent 3px 7px); background-size: auto; }
 .name .sw { align-self: center; }
@@ -129,7 +131,10 @@ h1, h2, h3 { font-family: var(--display); font-weight: normal; color: var(--or-c
 .name h3 { font-size: 20px; margin: 0; line-height: 1.2; }
 .row.off .name h3 { color: var(--terne); }
 .tag { font-size: 12.5px; font-weight: 600; padding: 1px 9px; border-radius: 3px; white-space: nowrap; }
-.tag.low { color: var(--parchemin); box-shadow: inset 0 0 0 1px var(--terne); }
+.tag.low, .tag.pack-low { color: var(--parchemin); box-shadow: inset 0 0 0 1px #2f78d6; }
+.tag.pack-moyen { color: var(--parchemin); box-shadow: inset 0 0 0 1px #e3c13a; }
+.tag.pack-high { color: var(--parchemin); box-shadow: inset 0 0 0 1px #c4161c; }
+.tag.pack-ukrainien { color: var(--parchemin); box-shadow: inset 0 0 0 1px #9b45e0; }
 /* High : aux armes du logo, d'or au lion de gueules. */
 .tag.high { background: var(--medaillon); color: #8a0c12; }
 .tag.advised { color: var(--or-clair); box-shadow: inset 0 0 0 1px var(--or); }
@@ -342,6 +347,7 @@ const I18N = {
     delete_file: "Supprimer le fichier", unavailable: "Indisponible sur ce PC", resume: "Reprendre ({x} restants)",
     download: "Télécharger ({x})", advised: "Conseillé", low_text: "Par défaut, et dernier repli.",
     high_text: "Le meilleur modèle pour votre PC, d'après l'estimation.",
+    pack_low: "Pack low", pack_moyen: "Pack moyen", pack_high: "Pack high", pack_ukrainien: "Pack ukrainien", best: "Le meilleur ici",
     facts: "{langs}, licence {lic}, fichier de {size}.", all_langs: "Les 23 langues", low_langs: "6 langues : {list}",
     cpu_title: "Processeur", cpu_threads: "{n} fils de calcul, plus lent", vram_of: "de mémoire vidéo ({how})",
     measured: "mesuré", estimated: "estimé", quality: "Qualité {q} sur 3",
@@ -379,6 +385,7 @@ const I18N = {
     delete_file: "Delete the file", unavailable: "Unavailable on this PC", resume: "Resume ({x} left)",
     download: "Download ({x})", advised: "Recommended", low_text: "Default, and last fallback.",
     high_text: "The best model for your PC, according to the estimate.",
+    pack_low: "Low pack", pack_moyen: "Medium pack", pack_high: "High pack", pack_ukrainien: "Ukrainian pack", best: "Best here",
     facts: "{langs}, {lic} license, {size} file.", all_langs: "All 23 languages", low_langs: "6 languages: {list}",
     cpu_title: "Processor", cpu_threads: "{n} threads, slower", vram_of: "of video memory ({how})",
     measured: "measured", estimated: "estimated", quality: "Quality {q} out of 3",
@@ -416,6 +423,7 @@ const I18N = {
     delete_file: "Datei löschen", unavailable: "Auf diesem PC nicht verfügbar", resume: "Fortsetzen (noch {x})",
     download: "Herunterladen ({x})", advised: "Empfohlen", low_text: "Standard und letzte Ausweichstufe.",
     high_text: "Laut Schätzung das beste Modell für Ihren PC.",
+    pack_low: "Paket Low", pack_moyen: "Paket Mittel", pack_high: "Paket High", pack_ukrainien: "Ukrainisch-Paket", best: "Hier am besten",
     facts: "{langs}, Lizenz {lic}, Datei mit {size}.", all_langs: "Alle 23 Sprachen", low_langs: "6 Sprachen: {list}",
     cpu_title: "Prozessor", cpu_threads: "{n} Threads, langsamer", vram_of: "Grafikspeicher ({how})",
     measured: "gemessen", estimated: "geschätzt", quality: "Qualität {q} von 3",
@@ -453,6 +461,7 @@ const I18N = {
     delete_file: "Eliminar el archivo", unavailable: "No disponible en este PC", resume: "Reanudar (quedan {x})",
     download: "Descargar ({x})", advised: "Recomendado", low_text: "Por defecto, y último respaldo.",
     high_text: "El mejor modelo para su PC, según la estimación.",
+    pack_low: "Pack bajo", pack_moyen: "Pack medio", pack_high: "Pack alto", pack_ukrainien: "Pack ucraniano", best: "El mejor aquí",
     facts: "{langs}, licencia {lic}, archivo de {size}.", all_langs: "Los 23 idiomas", low_langs: "6 idiomas: {list}",
     cpu_title: "Procesador", cpu_threads: "{n} hilos, más lento", vram_of: "de memoria de vídeo ({how})",
     measured: "medido", estimated: "estimado", quality: "Calidad {q} de 3",
@@ -490,6 +499,7 @@ const I18N = {
     delete_file: "Elimina il file", unavailable: "Non disponibile su questo PC", resume: "Riprendi (mancano {x})",
     download: "Scarica ({x})", advised: "Consigliato", low_text: "Predefinito, e ultimo ripiego.",
     high_text: "Il modello migliore per il tuo PC, secondo la stima.",
+    pack_low: "Pack basso", pack_moyen: "Pack medio", pack_high: "Pack alto", pack_ukrainien: "Pack ucraino", best: "Il migliore qui",
     facts: "{langs}, licenza {lic}, file da {size}.", all_langs: "Tutte le 23 lingue", low_langs: "6 lingue: {list}",
     cpu_title: "Processore", cpu_threads: "{n} thread, più lento", vram_of: "di memoria video ({how})",
     measured: "misurato", estimated: "stimato", quality: "Qualità {q} su 3",
@@ -527,6 +537,7 @@ const I18N = {
     delete_file: "Удалить файл", unavailable: "Недоступно на этом ПК", resume: "Продолжить (осталось {x})",
     download: "Скачать ({x})", advised: "Рекомендуется", low_text: "По умолчанию и последний резерв.",
     high_text: "Лучшая модель для вашего ПК по оценке.",
+    pack_low: "Пакет Low", pack_moyen: "Пакет Medium", pack_high: "Пакет High", pack_ukrainien: "Украинский пакет", best: "Лучший здесь",
     facts: "{langs}, лицензия {lic}, файл {size}.", all_langs: "Все 23 языка", low_langs: "6 языков: {list}",
     cpu_title: "Процессор", cpu_threads: "потоков: {n}, медленнее", vram_of: "видеопамяти ({how})",
     measured: "измерено", estimated: "оценка", quality: "Качество {q} из 3",
@@ -613,7 +624,7 @@ function shownModel() {
     || state.modeles.find((m) => m.actif) || state.modeles[0];
 }
 
-// Couleur du modèle (0.16.6) : EuroLLM 1.7B bleu, MiLMMT-46 4B jaune (TranslateGemma 4B avant la 0.17.1), SalamandraTA 7B violet.
+// Couleur du modèle : pack low (MiLMMT-46 1B depuis la 0.17.8) bleu, MiLMMT-46 4B jaune, SalamandraTA 7B violet, MiLMMT-46 12B rouge (0.17.9).
 function tintOf(m) { return "t-" + ((m && m.teinte) || "bleu"); }
 
 // Mémoire vidéo du modèle : celle qu'il prend vraiment s'il est chargé, sinon son empreinte
@@ -762,7 +773,9 @@ function langsText(m) {
 function rowHtml(m) {
   const c = state.carte;
   const studs = [1, 2, 3].map((i) => stud(i <= m.qualite)).join("");
-  const tags = (m.low ? `<span class="tag low">Low</span>` : "") + (m.high ? `<span class="tag high">High</span>` : "")
+  // Paliers (0.17.9) : pack low, moyen, high (MiLMMT-46 1B, 4B, 12B) ; « le meilleur ici » à part.
+  const tags = (m.pack ? `<span class="tag pack-${esc(m.pack)}">${esc(t("pack_" + m.pack))}</span>` : "")
+    + (m.high ? `<span class="tag high">${esc(t("best"))}</span>` : "")
     + (m.conseille && !m.low ? `<span class="tag advised">${esc(t("advised"))}</span>` : "");
   const tagText = m.low ? t("low_text") : m.high ? t("high_text") : "";
   const facts = esc(t("facts", { langs: langsText(m), lic: m.licence, size: go2(m.taille) }));

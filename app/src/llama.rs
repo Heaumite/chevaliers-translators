@@ -70,6 +70,10 @@ pub struct Tuning {
     /// modèle de 4 à 9 milliards de paramètres), sans perte visible sur des messages de chat. Un
     /// moteur qui ne le permet pas refuse de démarrer : le moteur relance sans (`engine.rs`).
     pub kv_cache_8bit: bool,
+    /// Brouillon (0.17.8) : petit modèle au même vocabulaire qui propose les jetons suivants,
+    /// vérifiés d'un coup par le gros (décodage spéculatif). Même traduction, mot pour mot (le gros
+    /// garde le dernier mot) ; moins de passes du gros modèle sur la carte. Sur la carte seulement.
+    pub draft: Option<std::path::PathBuf>,
 }
 
 impl Tuning {
@@ -82,6 +86,7 @@ impl Tuning {
             graphics_queue: false,
             gpu_layers: None,
             kv_cache_8bit: true,
+            draft: None,
         }
     }
 
@@ -94,6 +99,7 @@ impl Tuning {
             graphics_queue: false,
             gpu_layers: None,
             kv_cache_8bit: false,
+            draft: None,
         }
     }
 
@@ -181,6 +187,16 @@ pub fn args(l: &Launch) -> Vec<String> {
         Place::Gpu => {
             a.push("-ngl".into());
             a.push(l.tuning.gpu_layers.map_or("999".into(), |n| n.to_string()));
+            if let Some(d) = &l.tuning.draft {
+                // Brouillon de 8 jetons au plus, gardés tant qu'il est sûr de lui (60 %) : 77 % de
+                // ses jetons acceptés au banc du 06/12/2026 (pack low pour le pack Europe).
+                a.extend(["--spec-type", "draft-simple", "-md"].map(String::from));
+                a.push(d.to_string_lossy().into_owned());
+                a.extend(["-ngld", "999", "--spec-draft-n-max", "8", "--spec-draft-n-min", "1", "--spec-draft-p-min", "0.6"].map(String::from));
+                if l.tuning.kv_cache_8bit {
+                    a.extend(["-ctkd", "q8_0", "-ctvd", "q8_0"].map(String::from));
+                }
+            }
             if let Some(u) = l.tuning.ubatch {
                 a.extend(["-ub".into(), u.to_string(), "-b".into(), u.max(256).to_string()]);
             }
@@ -446,5 +462,17 @@ mod tests {
         assert!(!args(&l).join(" ").contains("q8_0"));
         assert!(kv_refused("llama_init_from_model: V cache quantization requires flash_attn\n"));
         assert!(!kv_refused("ggml_vulkan: out of device memory"));
+        // Brouillon (0.17.8) : sur la carte, avec son cache en 8 bits ; jamais sur le processeur.
+        let d = Tuning { draft: Some("low.gguf".into()), ..Tuning::gentle() };
+        let l = Launch { tuning: &d, ..l };
+        assert!(
+            args(&l).join(" ").contains(
+                "--spec-type draft-simple -md low.gguf -ngld 999 --spec-draft-n-max 8 --spec-draft-n-min 1 --spec-draft-p-min 0.6 -ctkd q8_0 -ctvd q8_0"
+            ),
+            "{}",
+            args(&l).join(" ")
+        );
+        let l = Launch { place: Place::Cpu, ..l };
+        assert!(!args(&l).join(" ").contains("-md"));
     }
 }

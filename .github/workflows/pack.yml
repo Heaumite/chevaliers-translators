@@ -1,22 +1,30 @@
-# Pack Europe de Chevaliers Translators (0.17.1) : MiLMMT-46 4B (Xiaomi, conditions Gemma),
-# vocabulaire élagué aux langues européennes, quantifié en IQ4_XS. Construit ici depuis le fichier
-# publié sur Hugging Face, avec les outils du dépôt (outils/pack_europe.py), et publié comme
-# fichier de la version « pack-europe-1 » : l'application le télécharge depuis cette adresse.
+# Packs de Chevaliers Translators : MiLMMT-46 (Xiaomi, conditions Gemma), vocabulaire élagué aux
+# langues européennes. Construits ici depuis les fichiers publiés sur Hugging Face, avec les outils
+# du dépôt (outils/pack_europe.py), et publiés comme fichiers de la version « pack-europe-1 » :
+# l'application les télécharge depuis cette adresse.
+#   - europe (0.17.1) : MiLMMT-46 4B, IQ4_XS ;
+#   - low (0.17.8) : MiLMMT-46 1B, Q4_K_M (pack de base, et brouillon du pack Europe).
 #
-# À lancer une fois à la main (Actions > Pack Europe > Run workflow, ou
-# « gh workflow run pack.yml »). Le résultat doit avoir l'empreinte de outils/packs/europe.sha256
-# (celle annoncée par l'application) : sinon rien n'est publié.
+# À lancer à la main (Actions > Pack Europe > Run workflow, en choisissant le pack, ou
+# « gh workflow run pack.yml -f pack=low »). Le résultat doit avoir l'empreinte de
+# outils/packs/<pack>.sha256 (celle annoncée par l'application) : sinon rien n'est publié.
 name: Pack Europe
 
 on:
   workflow_dispatch:
+    inputs:
+      pack:
+        description: "Pack à construire et publier"
+        type: choice
+        options: [low, europe]
+        default: low
 
 permissions:
   contents: write
 
 jobs:
   pack:
-    name: Construction et publication du pack Europe
+    name: Construction et publication d'un pack
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
@@ -31,16 +39,17 @@ jobs:
           mkdir llama && tar -xzf llama.tar.gz -C llama
           ls llama/llama-b12211
       - name: Construction (téléchargement, élagage, quantification, empreinte vérifiée)
-        run: python outils/pack_europe.py travail llama/llama-b12211 --sans-source
+        run: python outils/pack_europe.py travail llama/llama-b12211 ${{ inputs.pack }} --sans-source
       - name: Fichiers de la version
         run: |
           mkdir publie
-          mv travail/MiLMMT-46-4B-v1.0-europe.IQ4_XS.gguf publie/
+          mv travail/*.gguf publie/
           cp outils/packs/NOTICE-pack-europe.txt publie/NOTICE.txt
-          (cd publie && sha256sum MiLMMT-46-4B-v1.0-europe.IQ4_XS.gguf > MiLMMT-46-4B-v1.0-europe.IQ4_XS.gguf.sha256)
+          (cd publie && for f in *.gguf; do sha256sum "$f" > "$f.sha256"; done)
           ls -l publie
       # Jamais « dernière version » : la mise à jour de l'application lit la dernière version vX.Y.Z.
-      # gh envoie le fichier en flux (1,97 Go) ; relancé, le workflow remplace les fichiers.
+      # gh envoie les fichiers en flux ; relancé, le workflow remplace les fichiers du même nom et
+      # garde les autres (le pack Europe reste quand on publie le pack low).
       - name: Publication
         env:
           GH_TOKEN: ${{ github.token }}
@@ -48,7 +57,7 @@ jobs:
           if gh release view pack-europe-1 >/dev/null 2>&1; then
             gh release upload pack-europe-1 publie/* --clobber
           else
-            gh release create pack-europe-1 publie/* --title "Pack Europe 1 (MiLMMT-46 4B)" \
+            gh release create pack-europe-1 publie/* --title "Pack Europe 1 (MiLMMT-46)" \
               --notes-file outils/packs/NOTE-pack-europe.md --latest=false --target "$GITHUB_SHA"
           fi
           gh release view pack-europe-1

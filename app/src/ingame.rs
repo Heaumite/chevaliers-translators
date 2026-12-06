@@ -3,8 +3,9 @@
 //! jeu. Le joueur ne quitte jamais WoW : le jeu reste au premier plan pendant toute la mesure.
 //!
 //! `/chevaliers essai` lance la série complète, du plus prudent au plus lourd (pack low sur le
-//! processeur, pack low sur la carte, 4B sur la carte, 4B sur le processeur, 7B), saute ce qui
-//! n'a plus de sens (modèle absent, modèle plus lourd après un échec de charge sur la carte),
+//! processeur, pack low sur la carte, 4B sur la carte, 4B avec brouillon, 4B sur le processeur,
+//! 7B), saute ce qui n'a plus de sens (modèle absent, modèle plus lourd après un échec de charge
+//! sur la carte),
 //! affiche le bilan et ferme l'application.
 
 // Utilisé par la boucle Windows ; ailleurs, seulement par les tests.
@@ -20,11 +21,18 @@ pub struct Step {
     pub model: &'static Model,
     pub cpu: bool,
     pub low: bool,
+    /// Avec le pack low comme brouillon (décodage spéculatif, 0.17.8 ; sur la carte).
+    pub draft: bool,
 }
 
 impl Step {
     pub fn label(&self) -> String {
-        format!("{} {}", self.model.name, if self.cpu { "sur le processeur" } else { "sur la carte graphique" })
+        format!(
+            "{}{} {}",
+            self.model.name,
+            if self.draft { " avec brouillon" } else { "" },
+            if self.cpu { "sur le processeur" } else { "sur la carte graphique" }
+        )
     }
 }
 
@@ -41,12 +49,16 @@ pub enum Request {
 /// Série complète, du plus prudent au plus lourd.
 pub fn full_series() -> Vec<Step> {
     vec![
-        Step { model: &LOW_PACK, cpu: true, low: true },
-        Step { model: &LOW_PACK, cpu: false, low: true },
-        Step { model: &ON_DEMAND[0], cpu: false, low: false },
+        Step { model: &LOW_PACK, cpu: true, low: true, draft: false },
+        Step { model: &LOW_PACK, cpu: false, low: true, draft: false },
+        Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: false },
+        // 0.17.8 : le même avec le pack low comme brouillon ; gardé s'il fait mieux.
+        Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: true },
         // Repli « plante sur la carte, pas sur le processeur » : le 4B sur le processeur.
-        Step { model: &ON_DEMAND[0], cpu: true, low: false },
-        Step { model: &ON_DEMAND[1], cpu: false, low: false },
+        Step { model: &ON_DEMAND[0], cpu: true, low: false, draft: false },
+        Step { model: &ON_DEMAND[1], cpu: false, low: false, draft: false },
+        // 0.17.9 : pack high (MiLMMT-46 12B), seulement s'il a été téléchargé.
+        Step { model: &ON_DEMAND[2], cpu: false, low: false, draft: false },
     ]
 }
 
@@ -84,7 +96,7 @@ impl Series {
             let i = self.next;
             let st = self.steps[i];
             self.next += 1;
-            let skip = if !available(st.model) {
+            let skip = if !available(st.model) || (st.draft && !available(&LOW_PACK)) {
                 Some("pas téléchargé : sauté")
             } else if !st.cpu && self.gpu_failed {
                 Some("sauté : un modèle plus léger n'a pas tenu sur la carte")
@@ -132,7 +144,7 @@ pub fn split_id(raw: &str) -> (&str, Option<&str>) {
 }
 
 pub fn parse_request(text: &str) -> Request {
-    let step = |model: &'static Model, cpu: bool, low: bool| Request::Test(Step { model, cpu, low });
+    let step = |model: &'static Model, cpu: bool, low: bool| Request::Test(Step { model, cpu, low, draft: false });
     let t = text.trim().to_lowercase();
     let arg = t
         .strip_prefix("essai")
@@ -145,7 +157,9 @@ pub fn parse_request(text: &str) -> Request {
         "low-cpu" | "lowcpu" => step(&LOW_PACK, true, true),
         "4b" => step(&ON_DEMAND[0], false, false),
         "4b-cpu" => step(&ON_DEMAND[0], true, false),
+        "4b-brouillon" | "4b+" | "4b-draft" => Request::Test(Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: true }),
         "7b" => step(&ON_DEMAND[1], false, false),
+        "12b" | "high" => step(&ON_DEMAND[2], false, false),
         "stop" | "arret" | "arrêt" => Request::Stop,
         "fermer" | "close" | "ok" => Request::Close,
         other => Request::Unknown(other.to_string()),
@@ -228,13 +242,16 @@ pub fn run(dir: std::path::PathBuf, out: std::path::PathBuf) -> Result<bool, Str
     let px = (sh as f32 / 70.0).clamp(15.0, 24.0);
     crate::say!("Tests en jeu : l'application attend les demandes de WoW (Ctrl+C pour arrêter).");
     crate::say!("Dans le chat de WoW : /chevaliers essai (série complète, l'application se ferme à la fin)");
-    crate::say!("  ou un seul test : /chevaliers essai low | low-cpu | 4b | 7b ; /chevaliers essai stop ; /chevaliers essai fermer");
+    crate::say!("  ou un seul test : /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b ; /chevaliers essai stop ; /chevaliers essai fermer");
     crate::say!("Résultats : {}", out.display());
 
     let available = |m: &Model| crate::catalog::installed_in(&dir, m);
     let launch = |st: Step, title: String, tx: &mpsc::Sender<Status>| -> (Panel, Job) {
         let stop = Arc::new(AtomicBool::new(false));
         let mut o = options(&dir, &out, st.model, st.cpu, st.low);
+        if st.draft {
+            o.tuning.draft = Some(dir.join(LOW_PACK.file));
+        }
         o.status = Some(tx.clone());
         o.stop = Some(stop.clone());
         crate::say!("Test : {}", st.label());
@@ -457,13 +474,14 @@ mod tests {
 
     #[test]
     fn requests_from_the_game() {
-        assert_eq!(parse_request("essai 7b"), Request::Test(Step { model: &ON_DEMAND[1], cpu: false, low: false }));
-        assert_eq!(parse_request("test LOW-CPU"), Request::Test(Step { model: &LOW_PACK, cpu: true, low: true }));
+        assert_eq!(parse_request("essai 7b"), Request::Test(Step { model: &ON_DEMAND[1], cpu: false, low: false, draft: false }));
+        assert_eq!(parse_request("essai 12b"), Request::Test(Step { model: &ON_DEMAND[2], cpu: false, low: false, draft: false }));
+        assert_eq!(parse_request("test LOW-CPU"), Request::Test(Step { model: &LOW_PACK, cpu: true, low: true, draft: false }));
         assert_eq!(parse_request("essai"), Request::Series);
         assert_eq!(parse_request("essai tout"), Request::Series);
         assert_eq!(parse_request("test stop"), Request::Stop);
         assert_eq!(parse_request("test fermer"), Request::Close);
-        assert_eq!(parse_request("test 12b"), Request::Unknown("12b".into()));
+        assert_eq!(parse_request("test 30b"), Request::Unknown("30b".into()));
         assert_eq!(split_id("essai 4b\t1234567"), ("essai 4b", Some("1234567")));
         assert_eq!(split_id("essai 4b"), ("essai 4b", None));
         let o = options(std::path::Path::new("m"), std::path::Path::new("r"), &ON_DEMAND[0], false, false);
@@ -477,7 +495,7 @@ mod tests {
         let mut se = Series::new(full_series());
         let all = |_: &Model| true;
         let (i, st) = se.next_step(&all).unwrap();
-        assert_eq!((i, st.cpu, st.model.id), (1, true, "eurollm-1.7b"));
+        assert_eq!((i, st.cpu, st.model.id), (1, true, "milmmt-46-1b"));
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
         let (i, st) = se.next_step(&all).unwrap();
         assert_eq!((i, st.cpu), (2, false));
@@ -485,14 +503,17 @@ mod tests {
         let (_, st) = se.next_step(&all).unwrap();
         assert_eq!(st.model.id, "milmmt-46-4b");
         se.record(st, Some(Verdict::Crash), true, "a fait planter le jeu".into());
-        // Le 4B sur le processeur est tout de même essayé : la carte ne le concerne pas.
+        // Le 4B avec brouillon, sur la carte, est sauté ; le 4B sur le processeur est tout de
+        // même essayé : la carte ne le concerne pas.
         let (_, st) = se.next_step(&all).unwrap();
         assert_eq!((st.model.id, st.cpu), ("milmmt-46-4b", true));
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
         assert!(se.next_step(&all).is_none());
         let sum = se.summary();
-        assert_eq!(sum.len(), 5);
-        assert!(sum[4].0.starts_with("SalamandraTA 7B v3 sur la carte graphique : sauté"));
+        assert_eq!(sum.len(), 7);
+        assert!(sum[3].0.starts_with("MiLMMT-46 4B avec brouillon sur la carte graphique : sauté"), "{}", sum[3].0);
+        assert!(sum[5].0.starts_with("SalamandraTA 7B v3 sur la carte graphique : sauté"));
+        assert!(sum[6].0.starts_with("MiLMMT-46 12B sur la carte graphique : sauté"), "{}", sum[6].0);
         // Le 4B trop lent seulement (latence) : le 7B est tout de même essayé.
         let mut se = Series::new(full_series());
         for _ in 0..2 {
@@ -501,6 +522,9 @@ mod tests {
         }
         let (_, st) = se.next_step(&all).unwrap();
         se.record(st, Some(Verdict::Heavy), true, "trop lourd pour ce PC avec ces réglages - latence médiane 1.71 s (seuil 1.5 s)".into());
+        let (_, st) = se.next_step(&all).unwrap();
+        assert!(st.draft);
+        se.record(st, Some(Verdict::Heavy), true, "trop lourd pour ce PC avec ces réglages - latence médiane 1.6 s (seuil 1.5 s)".into());
         let (_, st) = se.next_step(&all).unwrap();
         se.record(st, Some(Verdict::Heavy), true, "trop lourd pour ce PC avec ces réglages - latence médiane 3.4 s (seuil 3 s)".into());
         assert_eq!(se.next_step(&all).unwrap().1.model.id, "salamandrata-7b");
@@ -514,16 +538,29 @@ mod tests {
         se.record(st, Some(Verdict::Heavy), false, "aucun, mesures en jeu incomplètes (baisse moyenne d'images par seconde 5.2 %)".into());
         let (_, st) = se.next_step(&all).unwrap();
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
+        let (_, st) = se.next_step(&all).unwrap();
+        se.record(st, Some(Verdict::Ok), true, "compatible".into());
         assert_eq!(se.next_step(&all).unwrap().1.model.id, "salamandrata-7b");
-        // 7B absent : sauté sans échec ; arrêt demandé : plus rien.
+        // 7B absent : sauté sans échec, le 12B (pack high) est essayé ; puis plus rien.
         let mut se = Series::new(full_series());
         let no7 = |m: &Model| m.id != "salamandrata-7b";
-        for _ in 0..4 {
+        for _ in 0..5 {
             let (_, st) = se.next_step(&no7).unwrap();
             se.record(st, Some(Verdict::Ok), true, "compatible".into());
         }
+        let (_, st) = se.next_step(&no7).unwrap();
+        assert_eq!(st.model.id, "milmmt-46-12b");
+        se.record(st, Some(Verdict::Ok), true, "compatible".into());
         assert!(se.next_step(&no7).is_none());
-        assert!(se.summary()[4].0.ends_with("pas téléchargé : sauté"));
+        assert!(se.summary()[5].0.ends_with("pas téléchargé : sauté"));
+        // Pack low absent : le 4B avec brouillon est sauté.
+        let mut se = Series::new(full_series());
+        let no_low = |m: &Model| m.id != "milmmt-46-1b";
+        let (_, st) = se.next_step(&no_low).unwrap();
+        assert_eq!((st.model.id, st.draft), ("milmmt-46-4b", false));
+        se.record(st, Some(Verdict::Ok), true, "compatible".into());
+        assert_eq!(se.next_step(&no_low).unwrap().1.cpu, true);
+        assert_eq!(parse_request("essai 4b-brouillon"), Request::Test(Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: true }));
         let mut se = Series::new(full_series());
         se.stopped = true;
         assert!(se.next_step(&all).is_none());

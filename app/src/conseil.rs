@@ -259,7 +259,7 @@ mod tests {
         let none = |_: &str| None;
         let p = estimate(&h, &none, &Trials::new(), Conditions::worst());
         let active = p.best();
-        assert_eq!(active.unwrap().model.id, "eurollm-1.7b");
+        assert_eq!(active.unwrap().model.id, "milmmt-46-1b");
         let all = |_: &Model| true;
         let no = |_: &str| false;
         // Trop peu de jeu observé : rien.
@@ -320,7 +320,7 @@ mod tests {
         assert!(apply_choice(&mut p, Some((m4, Place::Gpu))));
         assert_eq!(p.best().unwrap().model.id, "milmmt-46-4b");
         // Puis la chaîne de la règle, en repli.
-        assert_eq!(p.step(1).unwrap().model.id, "eurollm-1.7b");
+        assert_eq!(p.step(1).unwrap().model.id, "milmmt-46-1b");
         assert!(!apply_choice(&mut p, None));
     }
 }

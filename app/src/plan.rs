@@ -58,9 +58,21 @@ pub struct Reference {
     pub cpu_note: &'static str,
 }
 
-pub static REFERENCES: [Reference; 3] = [
+pub static REFERENCES: [Reference; 5] = [
     // Série du 09/11/2026 en 0.8.8 (3840x1600, qualité maximale, 40 à 42 images/s sans
     // traduction). Les prévisions de la 0.8.8 s'en écartaient de 12 % au plus.
+    // Pack low MiLMMT-46 1B (0.17.8), d'après EuroLLM 1.7B. Processeur : 1,79 s par message de
+    // chat contre 2,24 (×0,80, mesuré côte à côte le 06/12/2026, 2 fils). Carte : un petit modèle
+    // y est limité par le nombre de couches plus que par sa taille (26 au lieu de 24) ; jetons
+    // écrits ×0,84 : ×0,91, compté sans gain. À remplacer par la mesure (/chevaliers essai low).
+    Reference {
+        id: "milmmt-46-1b",
+        gpu_latency: 0.63,
+        gpu_drop: 0.015,
+        gpu_note: "estimé le 06/12/2026 d'après EuroLLM 1.7B",
+        cpu: Some((0.76, 0.005)),
+        cpu_note: "estimé le 06/12/2026 d'après EuroLLM 1.7B",
+    },
     Reference {
         id: "eurollm-1.7b",
         gpu_latency: 0.69,
@@ -83,6 +95,17 @@ pub static REFERENCES: [Reference; 3] = [
         gpu_note: "estimé le 22/11/2026 d'après TranslateGemma 4B",
         cpu: Some((2.20, 0.007)),
         cpu_note: "estimé le 22/11/2026 d'après TranslateGemma 4B",
+    },
+    // Pack high MiLMMT-46 12B (0.17.9) : même architecture que le 4B ; chaque jeton relit tout le
+    // fichier : valeurs du 4B rapportées à la taille (6,55 Go au lieu de 1,97 : ×3,32). Trop lent
+    // sur le processeur. À remplacer par la mesure (/chevaliers essai 12b).
+    Reference {
+        id: "milmmt-46-12b",
+        gpu_latency: 3.59,
+        gpu_drop: 0.104,
+        gpu_note: "estimé le 06/12/2026 d'après MiLMMT-46 4B",
+        cpu: None,
+        cpu_note: "trop lent sur le processeur",
     },
     Reference {
         id: "salamandrata-7b",
@@ -853,6 +876,11 @@ pub fn estimate(hw: &Hw, measured: &dyn Fn(&str) -> Option<u64>, trials: &Trials
     let mut rest: Vec<&'static Model> = catalog::all().filter(|m| catalog::serves(m, cond.reader)).collect();
     rest.sort_by_key(|m| std::cmp::Reverse(catalog::rank(m, cond.reader)));
     for m in rest {
+        // Pack high (0.17.9, 6,5 Go) : téléchargé tout seul seulement s'il sert sur ce PC (dans la
+        // chaîne) ; sinon le joueur le demande dans la fenêtre des modèles.
+        if m.file == catalog::PACK_HIGH_FILE {
+            continue;
+        }
         add(m);
     }
     Plan { gpu, class, card, conditions: cond, occupancy, threads, cores, cpu_class, candidates, chain, downloads }
@@ -1140,20 +1168,41 @@ mod tests {
     }
 
     #[test]
+    fn high_pack_is_downloaded_only_when_it_serves() {
+        // 0.17.9 : MiLMMT-46 12B (pack high, 6,5 Go). Carte de 24 Go, pas encore testé : estimé
+        // trop lent pour suivre le chat, il n'est pas téléchargé d'office.
+        let h = pc("AMD Radeon RX 7900 XTX", 0x1002, 24, 8);
+        let cond = Conditions { size: Some((3840, 1600)), ..Conditions::worst() };
+        let p = estimate(&h, &none, &Trials::new(), cond.clone());
+        assert!(!dl(&p).contains(&"milmmt-46-12b"), "{:?} / {:?}", dl(&p), chain(&p));
+        assert_eq!(p.high().unwrap().id, "milmmt-46-4b");
+        // Mesuré en jeu sur ce PC (« /chevaliers essai 12b ») : rapide et léger, il passe en tête
+        // et se télécharge.
+        let mut t = Trials::new();
+        t.insert(
+            (catalog::PACK_HIGH_FILE.to_lowercase(), Place::Gpu),
+            Trial { verdict: Verdict::Ok, when: 5, drop: Some(0.02), detail: "latence=0.90;ecran=3840x1600;ref=41;plafond=non".into() },
+        );
+        let p = estimate(&h, &none, &t, cond);
+        assert_eq!(p.high().unwrap().id, "milmmt-46-12b", "{:?}", chain(&p));
+        assert!(dl(&p).contains(&"milmmt-46-12b"), "{:?}", dl(&p));
+    }
+
+    #[test]
     fn reference_pc_at_max_quality_gets_milmmt_with_a_progressive_fallback() {
         let h = pc("AMD Radeon RX 6950 XT", 0x1002, 16, 8);
         let cond = Conditions { size: Some((3840, 1600)), ..Conditions::worst() };
         let p = estimate(&h, &none, &Trials::new(), cond.clone());
         // 0.17.1 : MiLMMT-46 4B (pack Europe) sur la carte, 31 messages par minute sous 5 % (il en
         // faut 30) ; puis sur le processeur (sûr) ; puis le pack low.
-        assert_eq!(chain(&p), ["milmmt-46-4b/gpu", "milmmt-46-4b/cpu", "eurollm-1.7b/gpu", "eurollm-1.7b/cpu"]);
+        assert_eq!(chain(&p), ["milmmt-46-4b/gpu", "milmmt-46-4b/cpu", "milmmt-46-1b/gpu", "milmmt-46-1b/cpu"]);
         let best = p.best().unwrap();
         assert_eq!((best.model.id, best.level), ("milmmt-46-4b", Level::Likely));
         assert!(best.why.contains("1,11 s par message, jusqu'à 31 messages par minute"), "{}", best.why);
         assert_eq!(p.candidate("milmmt-46-4b", Place::Cpu).unwrap().level, Level::Sure);
         // Tout ce qui peut tourner est téléchargé (0.14), pack low d'abord ; pas SalamandraTA 7B,
         // pack ukrainien (lecteur inconnu).
-        assert_eq!(dl(&p), ["eurollm-1.7b", "milmmt-46-4b"]);
+        assert_eq!(dl(&p), ["milmmt-46-1b", "milmmt-46-4b"]);
         assert_eq!(p.high().unwrap().id, "milmmt-46-4b");
         // Repli en jeu : le 4B plante sur la carte -> le 4B sur le processeur (plante sur la carte,
         // pas sur le processeur) ; puis le pack low sur la carte, puis sur le processeur.
@@ -1172,7 +1221,7 @@ mod tests {
         // par minute) : téléchargé, hors de la chaîne.
         let uk = estimate(&h, &none, &Trials::new(), Conditions { reader: Some("uk"), ..cond });
         assert_eq!(chain(&uk), chain(&p));
-        assert_eq!(dl(&uk), ["eurollm-1.7b", "milmmt-46-4b", "salamandrata-7b"]);
+        assert_eq!(dl(&uk), ["milmmt-46-1b", "milmmt-46-4b", "salamandrata-7b"]);
         let c7 = uk.candidate("salamandrata-7b", Place::Gpu).unwrap();
         assert!(c7.level == Level::No && c7.why.contains("16 messages par minute sous 5 % de baisse (il en faut 30)"), "{}", c7.why);
     }
@@ -1184,12 +1233,12 @@ mod tests {
         let p = estimate(&h, &none, &Trials::new(), cond.clone());
         let best = p.best().unwrap();
         assert_eq!((best.model.id, best.level), ("milmmt-46-4b", Level::Sure));
-        assert_eq!(dl(&p), ["eurollm-1.7b", "milmmt-46-4b"]);
+        assert_eq!(dl(&p), ["milmmt-46-1b", "milmmt-46-4b"]);
         // Lecteur ukrainien : son pack, SalamandraTA 7B, passe devant (39 messages par minute).
         let uk = estimate(&h, &none, &Trials::new(), Conditions { reader: Some("uk"), ..cond });
         assert_eq!(chain(&uk)[..2], ["salamandrata-7b/gpu", "milmmt-46-4b/gpu"]);
         assert_eq!(uk.best().unwrap().level, Level::Likely);
-        assert_eq!(dl(&uk), ["eurollm-1.7b", "salamandrata-7b", "milmmt-46-4b"]);
+        assert_eq!(dl(&uk), ["milmmt-46-1b", "salamandrata-7b", "milmmt-46-4b"]);
     }
 
     #[test]
@@ -1200,11 +1249,11 @@ mod tests {
         // WoW plafonné, il revient dans la chaîne).
         let p = estimate(&pc("NVIDIA GeForce RTX 3060", 0x10DE, 12, 6), &none, &Trials::new(), Conditions::worst());
         assert_eq!(p.class.unwrap().name, "D");
-        assert_eq!(chain(&p), ["eurollm-1.7b/cpu", "eurollm-1.7b/gpu"]);
+        assert_eq!(chain(&p), ["milmmt-46-1b/cpu", "milmmt-46-1b/gpu"]);
         let c4 = p.candidate("milmmt-46-4b", Place::Gpu).unwrap();
         assert_eq!(c4.level, Level::No);
         assert!(c4.why.contains("17 messages par minute sous 5 % de baisse (il en faut 30)") && c4.possible, "{}", c4.why);
-        assert_eq!(dl(&p), ["eurollm-1.7b", "milmmt-46-4b"]);
+        assert_eq!(dl(&p), ["milmmt-46-1b", "milmmt-46-4b"]);
         // Même classe, même prévision : l'Arc B580 (456 Go/s, rendement 70 %) est calculé comme
         // la RTX 3060.
         let b = estimate(&pc("Intel(R) Arc(TM) B580 Graphics", 0x8086, 12, 6), &none, &Trials::new(), Conditions::worst());
@@ -1214,14 +1263,14 @@ mod tests {
         // (limite) ; sur le processeur (8 cœurs), il est sûr et passe en tête.
         let p = estimate(&pc("NVIDIA GeForce RTX 4070 SUPER", 0x10DE, 12, 8), &none, &Trials::new(), Conditions::worst());
         assert_eq!(p.class.unwrap().name, "C");
-        assert_eq!(chain(&p)[..2], ["milmmt-46-4b/cpu", "eurollm-1.7b/gpu"]);
+        assert_eq!(chain(&p)[..2], ["milmmt-46-4b/cpu", "milmmt-46-1b/cpu"]);
         assert_eq!(p.candidate("milmmt-46-4b", Place::Gpu).unwrap().level, Level::Borderline);
         // RTX 4060 Ti 16 Go (classe E) : le 4B ne suivrait que 12 messages par minute : pack low.
         let p = estimate(&pc("NVIDIA GeForce RTX 4060 Ti", 0x10DE, 16, 6), &none, &Trials::new(), Conditions::worst());
         assert_eq!(p.class.unwrap().name, "E");
         assert_eq!(p.candidate("milmmt-46-4b", Place::Gpu).unwrap().level, Level::No);
-        assert_eq!(chain(&p), ["eurollm-1.7b/cpu"]);
-        assert_eq!(dl(&p), ["eurollm-1.7b", "milmmt-46-4b"]);
+        assert_eq!(chain(&p), ["milmmt-46-1b/cpu"]);
+        assert_eq!(dl(&p), ["milmmt-46-1b", "milmmt-46-4b"]);
         // RTX 4090 : le 4B est sûr (55 messages par minute) ; pour un lecteur ukrainien, son pack
         // (SalamandraTA 7B) n'en suit que 28 : limite, hors de la chaîne.
         let h = pc("NVIDIA GeForce RTX 4090", 0x10DE, 24, 8);
@@ -1230,13 +1279,13 @@ mod tests {
         let uk = estimate(&h, &none, &Trials::new(), Conditions { reader: Some("uk"), ..Conditions::worst() });
         assert_eq!(uk.candidate("salamandrata-7b", Place::Gpu).unwrap().level, Level::Borderline);
         assert_eq!(uk.best().unwrap().model.id, "milmmt-46-4b");
-        // 8 Go : pack low sur le processeur (sur cette carte, 24 messages par minute : limite).
+        // 8 Go : pack low sur le processeur (sur cette carte : limite).
         let p = estimate(&pc("AMD Radeon RX 6600", 0x1002, 8, 6), &none, &Trials::new(), Conditions::worst());
-        assert_eq!(chain(&p), ["eurollm-1.7b/cpu"]);
-        assert_eq!(p.candidate("eurollm-1.7b", Place::Gpu).unwrap().level, Level::Borderline);
+        assert_eq!(chain(&p), ["milmmt-46-1b/cpu"]);
+        assert_eq!(p.candidate("milmmt-46-1b", Place::Gpu).unwrap().level, Level::Borderline);
         // 8 Go, 6 cœurs : le 4B tient à côté d'un WoW réglé au plus bas : téléchargé ; le 7B aussi
         // pour un lecteur ukrainien.
-        assert_eq!(dl(&p), ["eurollm-1.7b", "milmmt-46-4b"]);
+        assert_eq!(dl(&p), ["milmmt-46-1b", "milmmt-46-4b"]);
         let uk = estimate(&pc("AMD Radeon RX 6600", 0x1002, 8, 6), &none, &Trials::new(), Conditions { reader: Some("uk"), ..Conditions::worst() });
         assert!(uk.candidate("salamandrata-7b", Place::Gpu).unwrap().possible);
         // 6 Go : le 7B ne tiendra jamais (ni la carte, ni le processeur).
@@ -1247,7 +1296,7 @@ mod tests {
         let mut h = pc("AMD Radeon RX 6600", 0x1002, 8, 16);
         h.ram_avail = 40 * GIB;
         let p = estimate(&h, &none, &Trials::new(), Conditions::worst());
-        assert_eq!(chain(&p), ["milmmt-46-4b/cpu", "eurollm-1.7b/cpu"]);
+        assert_eq!(chain(&p), ["milmmt-46-4b/cpu", "milmmt-46-1b/cpu"]);
     }
 
     #[test]
@@ -1268,7 +1317,7 @@ mod tests {
             EuroLLM-1.7B-Instruct.Q4_K_M.gguf\tgpu\tok\t1794265521\t0.0187\tprio=basse;latence=0.39;ecran=3840x1600;version=_retail_;ref=41.9;plafond=non\n\
             EuroLLM-1.7B-Instruct.Q4_K_M.gguf\tcpu\tok\t1794265282\t0.0807\t4 fils;latence=0.92;ecran=3840x1600;version=_retail_;ref=41.8;plafond=non\n";
         let p = estimate(&h, &none, &catalog::parse_trials_for(series, Some("_retail_")), cond.clone());
-        assert_eq!(chain(&p), ["milmmt-46-4b/gpu", "milmmt-46-4b/cpu", "eurollm-1.7b/gpu", "eurollm-1.7b/cpu"]);
+        assert_eq!(chain(&p), ["milmmt-46-4b/gpu", "milmmt-46-4b/cpu", "milmmt-46-1b/gpu", "milmmt-46-1b/cpu"]);
         // Manque de mémoire vidéo constaté en jeu : plus une interdiction (0.14.2).
         let memory = format!("{series}MiLMMT-46-4B-v1.0-europe.IQ4_XS.gguf\tgpu\tmemoire\t1794247908\t\ten jeu : plus que 0,6 Go de mémoire vidéo libre;ecran=3840x1600\n");
         let p = estimate(&h, &none, &catalog::parse_trials_for(&memory, Some("_retail_")), cond);
@@ -1302,7 +1351,7 @@ mod tests {
         );
         let p = estimate(&h, &none, &trials, cond.clone());
         // Le 4B reste possible sur le processeur : la carte ne le concerne pas.
-        assert_eq!(chain(&p), ["milmmt-46-4b/cpu", "eurollm-1.7b/gpu", "eurollm-1.7b/cpu"]);
+        assert_eq!(chain(&p), ["milmmt-46-4b/cpu", "milmmt-46-1b/gpu", "milmmt-46-1b/cpu"]);
         assert!(p.candidate("salamandrata-7b", Place::Gpu).unwrap().why.contains("interdit"));
         assert_eq!(p.candidate("milmmt-46-4b", Place::Gpu).unwrap().level, Level::No);
         // Un « trop lourd » d'avant le seuil unique (1,05 s, seuil de 1 s à l'époque, 20 messages
