@@ -134,6 +134,11 @@ pub enum Format {
     /// Modèle MiLMMT-46 (Xiaomi, 0.17.1) : consigne de sa fiche, en complétion simple (sans
     /// gabarit de discussion), une ligne de réponse.
     Milmmt,
+    /// Gemma 4 (0.18.0) : consigne courte, gabarit de discussion du fichier, réflexion coupée.
+    Gemma4,
+    /// Index-Translate (0.18.0) : consigne de sa fiche (en chinois, noms de langues en chinois),
+    /// gabarit de discussion Qwen3.5, réflexion coupée.
+    IndexTranslate,
     /// Autre modèle de discussion : consigne générique.
     Chat,
 }
@@ -149,6 +154,10 @@ impl Format {
             Format::EuroLlm
         } else if n.contains("milmmt") {
             Format::Milmmt
+        } else if n.contains("gemma-4") {
+            Format::Gemma4
+        } else if n.contains("index-translate") {
+            Format::IndexTranslate
         } else {
             Format::Chat
         }
@@ -159,6 +168,8 @@ impl Format {
             Format::Salamandra => "SalamandraTA",
             Format::EuroLlm => "EuroLLM",
             Format::Milmmt => "MiLMMT-46",
+            Format::Gemma4 => "Gemma 4",
+            Format::IndexTranslate => "Index-Translate",
             Format::Chat => "discussion générique",
         }
     }
@@ -203,6 +214,24 @@ pub fn request(format: Format, c: &Case) -> (&'static str, Value) {
                 json!({ "prompt": prompt, "n_predict": 200, "temperature": 0.0, "stop": ["\n"], "cache_prompt": true }),
             )
         }
+        Format::Gemma4 => {
+            let text = c.text.replace(['\n', '\r'], " ");
+            let user = format!("Translate the following {s} text into {t}. Output only the {t} translation, nothing else.\n\n{text}");
+            (
+                "/v1/chat/completions",
+                json!({ "messages": [{ "role": "user", "content": user }], "max_tokens": 200, "temperature": 0.0, "cache_prompt": true,
+                        "chat_template_kwargs": { "enable_thinking": false } }),
+            )
+        }
+        Format::IndexTranslate => {
+            let text = c.text.replace(['\n', '\r'], " ");
+            let user = format!("请将以下{}文本翻译为{}，直接输出翻译结果，不要进行任何解释。\n\n{text}", chinese_name(&c.src), chinese_name(&c.tgt));
+            (
+                "/v1/chat/completions",
+                json!({ "messages": [{ "role": "user", "content": user }], "max_tokens": 200, "temperature": 0.0, "cache_prompt": true,
+                        "chat_template_kwargs": { "enable_thinking": false } }),
+            )
+        }
         Format::Chat => {
             let user = format!(
                 "Translate this World of Warcraft chat message from {s} into {t}. Keep player names, item names in brackets, numbers and game abbreviations. Reply with the translation only.\n\n{}",
@@ -216,14 +245,45 @@ pub fn request(format: Format, c: &Case) -> (&'static str, Value) {
     }
 }
 
-/// Texte et nombre de jetons générés d'une réponse du serveur.
+/// Nom chinois d'une langue, pour la consigne d'Index-Translate (0.18.0).
+pub fn chinese_name(code: &str) -> &'static str {
+    match code {
+        "en" => "英语",
+        "fr" => "法语",
+        "de" => "德语",
+        "es" => "西班牙语",
+        "it" => "意大利语",
+        "pt" => "葡萄牙语",
+        "ru" => "俄语",
+        "pl" => "波兰语",
+        "nl" => "荷兰语",
+        "cs" => "捷克语",
+        "sk" => "斯洛伐克语",
+        "hu" => "匈牙利语",
+        "ro" => "罗马尼亚语",
+        "bg" => "保加利亚语",
+        "el" => "希腊语",
+        "hr" => "克罗地亚语",
+        "sr" => "塞尔维亚语",
+        "sl" => "斯洛文尼亚语",
+        "uk" => "乌克兰语",
+        "sv" => "瑞典语",
+        "no" => "挪威语",
+        "da" => "丹麦语",
+        "fi" => "芬兰语",
+        _ => "",
+    }
+}
+
+/// Texte et nombre de jetons générés d'une réponse du serveur. Un bloc de réflexion
+/// (« <think>…</think> », Qwen3.5) est retiré.
 pub fn parse_reply(v: &Value) -> (String, Option<u64>) {
-    let text = v["content"]
-        .as_str()
-        .or_else(|| v["choices"][0]["message"]["content"].as_str())
-        .unwrap_or("")
-        .trim()
-        .to_string();
+    let raw = v["content"].as_str().or_else(|| v["choices"][0]["message"]["content"].as_str()).unwrap_or("");
+    let raw = match raw.find("</think>") {
+        Some(i) => &raw[i + "</think>".len()..],
+        None => raw,
+    };
+    let text = raw.trim().trim_start_matches("<think>").trim().to_string();
     let tokens = v["timings"]["predicted_n"]
         .as_u64()
         .or_else(|| v["tokens_predicted"].as_u64())
@@ -1522,6 +1582,18 @@ mod tests {
         assert_eq!(Format::guess(Path::new("salamandraTA_7B_v3_q4_k_m.gguf")), Format::Salamandra);
         assert_eq!(Format::guess(Path::new("salamandrata_2b_inst_q4.gguf")), Format::Salamandra);
         assert_eq!(Format::guess(Path::new("EuroLLM-1.7B-Instruct.Q4_K_M.gguf")), Format::EuroLlm);
+        // 0.18.0 : Gemma 4 et Index-Translate, réflexion coupée ; bloc de réflexion retiré.
+        assert_eq!(Format::guess(Path::new("gemma-4-E2B-it-Q4_0.gguf")), Format::Gemma4);
+        assert_eq!(Format::guess(Path::new("Index-Translate-9B.IQ4_XS.gguf")), Format::IndexTranslate);
+        let (p, b) = request(Format::Gemma4, &c);
+        assert_eq!(p, "/v1/chat/completions");
+        assert_eq!(b["chat_template_kwargs"]["enable_thinking"], false);
+        assert!(b["messages"][0]["content"].as_str().unwrap().starts_with("Translate the following German text into Polish."));
+        let (_, b) = request(Format::IndexTranslate, &c);
+        assert_eq!(b["messages"][0]["content"], "请将以下德语文本翻译为波兰语，直接输出翻译结果，不要进行任何解释。\n\nDanke!");
+        assert!(crate::lang::LANGS.iter().all(|l| !chinese_name(l).is_empty()), "nom chinois manquant");
+        let v: Value = serde_json::from_str(r#"{"choices":[{"message":{"content":"<think>\n\n</think>\n\nDzięki!"}}]}"#).unwrap();
+        assert_eq!(parse_reply(&v).0, "Dzięki!");
         let (_, b) = request(Format::EuroLlm, &c);
         assert_eq!(
             b["messages"][0]["content"],

@@ -298,6 +298,9 @@ struct Session {
     was_in_front: bool,
     /// Autre fenêtre devant ce jeu (pixels du bureau), relevée toutes les 100 ms.
     over: Option<(i32, i32, i32, i32)>,
+    /// Reconnaissance de texte des lignes protégées (0.18.0), lancée à la première ligne protégée.
+    ocr: Option<crate::ocr_win::OcrThread>,
+    ocr_langs_said: bool,
     cover: CoverState,
 }
 
@@ -338,6 +341,40 @@ impl Session {
 
     fn rect(&self) -> Option<(i32, i32, i32, i32)> {
         capture_win::client_rect(self.window())
+    }
+
+    fn read_secret_lines(&mut self, now: Instant) {
+        let slots = self.live.ocr_slots();
+        if !slots.is_empty() {
+            let ocr = self.ocr.get_or_insert_with(crate::ocr_win::OcrThread::start);
+            let (ox, oy) = self.overlay.origin();
+            for &(f, li, left, bottom, w, h) in &slots {
+                if !self.live.ocr.due(f, li, now) {
+                    continue;
+                }
+                if let Some(img) = crate::ocr_win::grab(ox + left, oy - bottom - h, w, h) {
+                    if let Some(sig) = self.live.ocr.captured(f, li, &img, now) {
+                        ocr.submit(sig, img);
+                    }
+                }
+            }
+        }
+        if let Some(ocr) = &self.ocr {
+            if !self.ocr_langs_said {
+                if let Ok(l) = ocr.langs.try_recv() {
+                    self.ocr_langs_said = true;
+                    if l.is_empty() {
+                        crate::say!("[écran] reconnaissance de texte de Windows indisponible : lignes protégées laissées telles quelles");
+                    } else {
+                        crate::say!("[écran] lecture des lignes protégées en combat : reconnaissance de texte de Windows ({})", l.join(", "));
+                    }
+                }
+            }
+            for (sig, text) in ocr.results() {
+                self.live.ocr_read(sig, text, now);
+            }
+        }
+        self.live.ocr_refresh(&slots);
     }
 
     fn in_front(&self) -> bool {
@@ -500,11 +537,21 @@ impl Session {
             self.overlay.hide(LANG_TOAST);
             self.lang_toast_until = None;
         }
-        if now.duration_since(self.last_tick) < Duration::from_millis(33) {
+        // Un passage par image du jeu (0.18.0 ; 30 par seconde avant) : ses images par seconde
+        // (trame de vie de l'addon), sans dépasser la fréquence de l'écran. Une marge d'une milliseconde absorbe le réveil.
+        let period = crate::fps::draw_period(self.overlay.frame_period(), self.live.game_fps);
+        crate::fps::set_display_period(period);
+        if now.duration_since(self.last_tick) + Duration::from_millis(1) < period {
             return;
         }
         self.last_tick = now;
         self.overlay.new_pass();
+        // Lignes protégées (combat) : lues à l'écran, traduites, plaque à leur place (0.18.0).
+        // Seulement WoW devant (rien d'autre sur le chat) ; chaque place au plus 10 fois par
+        // seconde, et une ligne déjà lue n'est pas relue.
+        if self.in_front() {
+            self.read_secret_lines(now);
+        }
         // Fenêtres du miroir, du cache et des bulles « toujours au premier plan » (0.17.5) ; WoW
         // revenu devant (Alt+Tab, clic) : remises en tête une fois, au-dessus d'une surcouche
         // d'un autre programme qui se serait placée entre-temps.
@@ -905,13 +952,17 @@ pub fn run_games(
                     hidden_by_banner: false,
                     was_in_front: false,
                     over: None,
+                    ocr: None,
+                    ocr_langs_said: false,
                     cover: CoverState::default(),
                 });
             }
         }
         // Trames des captures (attente courte : fenêtres et collages restent vifs).
         let mut got: Vec<(usize, Cap)> = Vec::new();
-        let wait = if sessions.is_empty() { 100 } else { poll_ms.max(4) };
+        // Attente au plus d'une image de l'écran (0.18.0) : le passage suivant tombe à l'heure.
+        let frame_ms = crate::fps::display_period().as_millis() as u64;
+        let wait = if sessions.is_empty() { 100 } else { poll_ms.min(frame_ms.max(2)).max(2) };
         veille::beat(Phase::Wait);
         match rx.recv_timeout(Duration::from_millis(wait)) {
             Ok(m) => got.push(m),

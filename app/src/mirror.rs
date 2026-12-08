@@ -373,6 +373,55 @@ pub fn plain(text: &str) -> String {
         .to_string()
 }
 
+/// Plus long passage de texte simple d'une ligne du jeu (0.18.0), hors codes de couleur, liens
+/// (noms d'objets, de sorts), icônes et textures : ce qui peut être dans une autre langue que celle
+/// du client (message d'un addon, d'un autre programme). Au moins 3 mots et 12 caractères ; tel
+/// qu'il est écrit dans la ligne (la traduction le remplace sur place).
+pub fn text_segment(text: &str) -> Option<String> {
+    let b = text.as_bytes();
+    let mut segs: Vec<(usize, usize)> = Vec::new();
+    let (mut i, mut start) = (0usize, 0usize);
+    let mut in_link = false;
+    while i < b.len() {
+        if b[i] == b'|' && i + 1 < b.len() {
+            if !in_link && start < i {
+                segs.push((start, i));
+            }
+            let c = b[i + 1];
+            let skip_to = |from: usize, end: &[u8]| text[from..].find(std::str::from_utf8(end).unwrap()).map_or(b.len(), |k| from + k + end.len());
+            i = match c {
+                b'c' => (i + 10).min(b.len()),
+                b'r' | b'n' => i + 2,
+                b'|' => i + 2,
+                // Lien : données jusqu'à « |h », texte du lien, puis « |h » final.
+                b'H' => {
+                    in_link = true;
+                    skip_to(i + 2, b"|h")
+                }
+                b'h' => {
+                    in_link = false;
+                    i + 2
+                }
+                b'T' => skip_to(i + 2, b"|t"),
+                b'A' => skip_to(i + 2, b"|a"),
+                b'K' => skip_to(i + 2, b"|k"),
+                _ => i + 2,
+            };
+            start = i;
+            continue;
+        }
+        i += 1;
+    }
+    if !in_link && start < b.len() {
+        segs.push((start, b.len()));
+    }
+    segs.into_iter()
+        .map(|(a, z)| text[a..z].trim().trim_start_matches(|c: char| c.is_ascii_punctuation() || c.is_whitespace()))
+        .filter(|t| t.chars().count() >= 12 && t.split_whitespace().filter(|w| w.chars().any(char::is_alphabetic)).count() >= 3)
+        .max_by_key(|t| t.chars().count())
+        .map(str::to_string)
+}
+
 /// « [DE] Bonjour » -> « Bonjour » : l'acronyme de langue posé par la traduction.
 pub fn strip_tag(text: &str) -> &str {
     if let Some(rest) = text.strip_prefix('[') {
@@ -865,6 +914,16 @@ fn draw_copy(cv: &mut Canvas, x0: i32, y0: i32, s: i32, copied: bool, calage: bo
 /// les lignes que `skip` écarte (en attente de traduction) ne prennent pas de place ; celles que
 /// `copy_of` désigne (messages de joueurs) finissent par l'icône de copie.
 #[allow(clippy::too_many_arguments)]
+/// Ligne laissée à WoW (protégée en combat, 0.18.0) : indice dans la vue, haut et hauteur en
+/// pixels de l'image de la fenêtre (origine en haut à gauche).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SecretRow {
+    pub li: usize,
+    pub top: f32,
+    pub height: f32,
+}
+
+#[allow(clippy::too_many_arguments)]
 pub fn render(
     book: &mut FontBook,
     v: &View,
@@ -876,7 +935,30 @@ pub fn render(
     now: Instant,
     opts: RenderOpts,
 ) -> (Canvas, Vec<Hit>) {
+    let (cv, hits, _) = render_full(book, v, text_of, skip, copy_of, copied, metrics, now, opts, &|_| None);
+    (cv, hits)
+}
+
+/// Comme `render`, avec la traduction lue à l'écran des lignes laissées à WoW (`ocr_of`, par
+/// indice de ligne, 0.18.0) : posée sur une plaque opaque à la place de la ligne. Rend aussi la
+/// place de ces lignes.
+#[allow(clippy::too_many_arguments)]
+pub fn render_full(
+    book: &mut FontBook,
+    v: &View,
+    text_of: &dyn Fn(u16) -> Option<LineText>,
+    skip: &dyn Fn(u16) -> bool,
+    copy_of: &dyn Fn(u16) -> bool,
+    copied: Option<u16>,
+    metrics: Option<&FontMetrics>,
+    now: Instant,
+    opts: RenderOpts,
+    ocr_of: &dyn Fn(usize) -> Option<LineText>,
+) -> (Canvas, Vec<Hit>, Vec<SecretRow>) {
     let mut hits = Vec::new();
+    let mut secret: Vec<SecretRow> = Vec::new();
+    // Plaques des lignes lues à l'écran : (haut, bas, opacité).
+    let mut ocr_plates: Vec<(f32, f32, f32)> = Vec::new();
     let (w, h) = (v.width.max(1) as usize, v.height.max(1) as usize);
     let mut cv = Canvas::new(w, h);
     let px = v.font_px.max(4.0);
@@ -992,7 +1074,33 @@ pub fn render(
         if anchor(li) {
             // Place laissée à WoW, ou réservée à une ligne qui attend sa traduction : sa hauteur
             // réelle chez WoW.
-            bottom -= wow_height(li, slot.max(1)) + v.spacing;
+            let hh = wow_height(li, slot.max(1));
+            let top = bottom - hh;
+            if v.lines[li].0 == 0 {
+                secret.push(SecretRow { li, top, height: hh });
+                // Lue à l'écran et traduite (0.18.0) : plaque opaque et traduction à sa place,
+                // sur autant de lignes que sa place en contient.
+                if let (Some(lt), false) = (ocr_of(li), calage) {
+                    let items = parse_markup(&lt.text, lt.color);
+                    let advs = advances(book, base, px, &items, metrics, &layout);
+                    let mut rows = wrap(&items, &advs, w as f32, layout.indent);
+                    let fit = ((hh + v.spacing) / pitch + 0.1).floor().max(1.0) as usize;
+                    if rows.len() > fit {
+                        rows.truncate(fit);
+                        if let Some(row) = rows.last_mut() {
+                            if let Some((x, _)) = row.pop() {
+                                row.push((x, Item::Char('…', lt.color)));
+                            }
+                        }
+                    }
+                    let alpha = v.alpha(*age0, now);
+                    if alpha > 0.0 {
+                        ocr_plates.push((top, bottom, alpha));
+                        placed.push((li, rows, top, alpha));
+                    }
+                }
+            }
+            bottom = top - v.spacing;
             continue;
         }
         // Bas réel connu (0.17.6) : la ligne reprend exactement sa place chez WoW, quelle que soit
@@ -1058,6 +1166,17 @@ pub fn render(
             }
         }
     }
+    // Lignes lues à l'écran (0.18.0) : une plaque opaque cache le texte de WoW dessous.
+    for (top, bot, a) in &ocr_plates {
+        let pad = v.spacing / 2.0 + 1.0;
+        let y0 = (top - pad).floor().max(0.0) as i32;
+        let y1 = ((bot + pad).ceil().max(0.0) as i32).min(h as i32);
+        for y in y0..y1 {
+            for x in 0..w {
+                cv.blend(x as i32, y, PLATE, 0.94 * a);
+            }
+        }
+    }
     for (li, rows, top, alpha) in placed {
         let id = &v.lines[li].0;
         let scale = 1.0f32;
@@ -1069,7 +1188,7 @@ pub fn render(
                     continue;
                 }
                 // Acronyme de la langue d'origine : cliquable (langue de l'envoi traduit, 0.16.4).
-                if j == 0 && alpha > 0.05 && !calage {
+                if j == 0 && alpha > 0.05 && !calage && *id != 0 {
                     if let Some((l, xa, xb)) = acronym_span(row, lpx) {
                         let y0 = baseline - (lpx * 0.9).round() as i32;
                         hits.push(Hit {
@@ -1152,7 +1271,7 @@ pub fn render(
             }
         }
     }
-    (cv, hits)
+    (cv, hits, secret)
 }
 
 /// Rectangles posés sur le chat (pixels de l'écran depuis le bas à gauche) : rien n'est dessiné
@@ -1193,12 +1312,16 @@ struct FrameState {
     alpha_sig: Vec<u8>,
     shown: bool,
     hits: Vec<Hit>,
-    /// Dernier dessin (0.15 : l'effacement progressif des lignes est redessiné 15 fois par
-    /// seconde au plus, au lieu de 30 : moitié moins d'images envoyées à Windows).
+    /// Dernier dessin (0.18.0 : l'effacement progressif des lignes est redessiné à chaque image
+    /// de l'écran ; 15 fois par seconde avant).
     drawn_at: Option<Instant>,
     /// Empreinte de la dernière image envoyée à Windows (place, taille, pixels, zones cliquables) :
     /// une image identique n'est jamais renvoyée (0.17.4).
     posted: Option<u64>,
+    /// Lignes laissées à WoW au dernier dessin (0.18.0, lecture à l'écran).
+    secret: Vec<SecretRow>,
+    /// Traductions lues à l'écran, par indice de ligne (0.18.0).
+    ocr: HashMap<usize, LineText>,
 }
 
 /// Empreinte d'une image du miroir à sa place (FNV-1a 64 bits sur les mots de 32 bits).
@@ -1243,8 +1366,10 @@ pub fn same_picture(a: &View, b: &View) -> bool {
         })
 }
 
-/// Pas de l'effacement progressif des lignes.
-const FADE_STEP: Duration = Duration::from_millis(66);
+/// Pas de l'effacement progressif des lignes : une image de l'écran (0.18.0 ; 66 ms avant).
+fn fade_step() -> Duration {
+    crate::fps::display_period()
+}
 
 /// Message de joueur relayé par l'addon : ses lignes portent l'icône de copie.
 #[derive(Clone, Debug)]
@@ -1376,9 +1501,47 @@ impl Mirror {
             hits: self.frames.get(&frame).map(|f| f.hits.clone()).unwrap_or_default(),
             drawn_at: None,
             posted: self.frames.get(&frame).and_then(|f| f.posted),
+            secret: Vec::new(),
+            // Lignes décalées (nouvelle ligne) : les traductions lues à l'écran ne sont plus à
+            // leur place ; la prochaine lecture (dans 0,1 s) les remet.
+            ocr: match self.frames.get(&frame) {
+                Some(f) if f.view.lines.len() == v.lines.len() && f.view.lines.iter().zip(&v.lines).all(|(a, b)| a.0 == b.0) => f.ocr.clone(),
+                _ => HashMap::new(),
+            },
         };
         self.frames.insert(frame, st);
         report.then_some(v)
+    }
+
+    /// Lignes laissées à WoW (protégées en combat) au dernier dessin, pour la lecture à l'écran
+    /// (0.18.0) : (fenêtre, indice de ligne, gauche, bas, largeur, hauteur), en pixels physiques,
+    /// origine en bas à gauche de la zone de jeu (comme `Update`).
+    pub fn secret_slots(&self) -> Vec<(u8, usize, i32, i32, i32, i32)> {
+        let mut out = Vec::new();
+        for (fid, f) in &self.frames {
+            if !f.shown || !f.view.drawn() {
+                continue;
+            }
+            for r in &f.secret {
+                let h = r.height.round().max(1.0) as i32;
+                let bottom = f.view.bottom + f.view.height - (r.top + r.height).round() as i32;
+                out.push((*fid, r.li, f.view.left, bottom, f.view.width, h));
+            }
+        }
+        out.sort_by_key(|s| (s.0, s.1));
+        out
+    }
+
+    /// Traductions lues à l'écran d'une fenêtre (0.18.0), par indice de ligne : la fenêtre est
+    /// redessinée si elles changent.
+    pub fn set_ocr(&mut self, frame: u8, map: HashMap<usize, LineText>) {
+        if let Some(f) = self.frames.get_mut(&frame) {
+            let same = f.ocr.len() == map.len() && map.iter().all(|(k, v)| f.ocr.get(k).is_some_and(|o| o.text == v.text && o.color == v.color));
+            if !same {
+                f.ocr = map;
+                f.dirty = true;
+            }
+        }
     }
 
     /// Mesures de police reçues ; renvoie un résumé à afficher.
@@ -1762,11 +1925,11 @@ impl Mirror {
             }
             // Seule l'opacité des lignes change (effacement) : au plus un dessin par pas.
             let fade_only = !f.dirty && f.alpha_sig.len() == sig.len() && f.alpha_sig.last() == sig.last();
-            if fade_only && f.drawn_at.is_some_and(|t| now.saturating_duration_since(t) < FADE_STEP) {
+            if fade_only && f.drawn_at.is_some_and(|t| now.saturating_duration_since(t) < fade_step()) {
                 continue;
             }
             let view = f.view.clone();
-            let (mut canvas, mut hits) = {
+            let (canvas, hits, secret) = {
                 let me = &*self;
                 let lines: HashMap<u16, LineText> = view
                     .lines
@@ -1789,7 +1952,8 @@ impl Mirror {
                     .metrics
                     .get(&(font_key(&view.font_path), (view.font_px * 10.0).round() as u16))
                     .cloned();
-                render(
+                let ocr = self.frames[&fid].ocr.clone();
+                render_full(
                     &mut self.book,
                     &view,
                     &|id| lines.get(&id).cloned(),
@@ -1799,8 +1963,10 @@ impl Mirror {
                     metrics.as_ref(),
                     now,
                     opts,
+                    &|li| ocr.get(&li).cloned(),
                 )
             };
+            let (mut canvas, mut hits, secret) = (canvas, hits, secret);
             let mut occ = self.occluders.clone();
             occ.extend(self.window_occ);
             mask(&mut canvas, &mut hits, &view, &occ);
@@ -1813,6 +1979,7 @@ impl Mirror {
             f.drawn_at = Some(now);
             f.hits = hits.clone();
             f.posted = Some(picture);
+            f.secret = secret;
             // Image identique à celle déjà affichée : rien n'est renvoyé à Windows (0.17.4 : pas
             // de redessin sans changement).
             if unchanged {
@@ -1831,7 +1998,20 @@ impl Mirror {
         occ.extend(self.window_occ);
         let translations = &self.translations;
         let tr = |body: &str| translations.iter().find(|t| t.body == body).map(|t| t.shown.clone());
-        ups.extend(self.bubbles.tick(&mut self.book, &tr, &occ, now));
+        // Bulle affichée d'un coup quand sa traduction est là (0.18.0) : elle attend tant que la
+        // traduction est attendue dans le budget, ou que la langue du message n'est pas encore
+        // connue (GRACE après son arrivée).
+        let (held, settled, chats) = (&self.held, &self.settled, &self.chats);
+        let waiting = |body: &str| {
+            if translations.iter().any(|t| t.body == body) {
+                return false;
+            }
+            if held.iter().any(|h| h.body == body) {
+                return held.iter().any(|h| h.body == body && now < h.until);
+            }
+            !settled.iter().any(|(b, _)| b == body) && chats.iter().any(|c| c.body == body && now.saturating_duration_since(c.at) < GRACE)
+        };
+        ups.extend(self.bubbles.tick_with(&mut self.book, &tr, &waiting, &occ, now));
         ups
     }
 }
@@ -2145,6 +2325,49 @@ pub mod tests {
     }
 
     #[test]
+    fn protected_lines_are_reported_and_their_screen_reading_is_drawn_on_a_plate() {
+        // 0.18.0 : ligne protégée laissée à WoW entre Bonjour (en bas) et Salut : sa place est
+        // donnée pour la lecture à l'écran ; une fois lue et traduite, une plaque opaque et la
+        // traduction la couvrent.
+        let Some(font) = test_font() else { return };
+        let t0 = Instant::now();
+        let mut m = Mirror::new();
+        m.book.set_primary("Fonts\\ARIALN.TTF", Some(font)).unwrap();
+        m.on_line(1, "FFFFFF\u{1F}Bonjour");
+        m.on_line(2, "FFFFFF\u{1F}Salut");
+        let p = view_payload(1, FLAG_VISIBLE | FLAG_ROWS, [10, 20, 300, 80], "Fonts\\ARIALN.TTF", &[(1, 4096), (0, 8192), (2, 4096)]);
+        m.on_view(parse_view(&p, t0).unwrap());
+        let _ = m.tick(Instant::now() + GRACE + Duration::from_secs(1));
+        let slots = m.secret_slots();
+        assert_eq!(slots.len(), 1, "{slots:?}");
+        let (f, li, left, bottom, w, h) = slots[0];
+        assert_eq!((f, li, left, w), (1, 1, 10, 300));
+        // Deux lignes de WoW (32 px), juste au-dessus de Bonjour (16 px) : bas à 20 + 16.
+        assert!((30..=34).contains(&h) && (34..=38).contains(&bottom), "{slots:?}");
+        // Lue et traduite : redessinée, encre et plaque sur la place de la ligne de WoW.
+        let mut map = HashMap::new();
+        map.insert(1usize, LineText { color: [255, 125, 10], text: "[Raid] [Hans]: [EN] groupez-vous".into() });
+        m.set_ocr(1, map.clone());
+        let ups = m.tick(Instant::now() + GRACE + Duration::from_secs(2));
+        let cv = ups[0].canvas.as_ref().unwrap();
+        let top = 80 - (bottom - 20) - h;
+        let a = |x: usize, y: usize| cv.px[y * cv.w + x] >> 24;
+        assert!(a(295, (top + h / 2) as usize) > 220, "plaque opaque : {}", a(295, (top + h / 2) as usize));
+        let ink = (top..top + h).any(|y| (0..cv.w).any(|x| {
+            let p = cv.px[y as usize * cv.w + x];
+            (p >> 16) & 0xff > 200 && (p & 0xff) < 80
+        }));
+        assert!(ink, "traduction orange dessinée sur la ligne de WoW");
+        // Même lecture renvoyée : rien à redessiner ; nouvelle ligne arrivée : plaque retirée.
+        m.set_ocr(1, map);
+        assert!(m.tick(Instant::now() + GRACE + Duration::from_secs(3)).is_empty());
+        m.on_line(3, "FFFFFF\u{1F}Re");
+        let p = view_payload(1, FLAG_VISIBLE | FLAG_ROWS, [10, 20, 300, 80], "Fonts\\ARIALN.TTF", &[(3, 4096), (1, 4096), (0, 8192), (2, 4096)]);
+        m.on_view(parse_view(&p, t0).unwrap());
+        assert!(m.frames[&1].ocr.is_empty(), "lignes décalées : plaque retirée jusqu'à la prochaine lecture");
+    }
+
+    #[test]
     fn tv_cover_plates_hide_the_game_text_under_players_lines() {
         let Some(font) = test_font() else { return };
         let t0 = Instant::now();
@@ -2309,6 +2532,20 @@ pub mod tests {
         m.on_line(4, "FFFFFF\u{1F}[Hans] : Guten Abend");
         m.note_chat("Guten Abend", "Hans", Instant::now());
         assert_eq!(m.text_for(4).unwrap().text, "[Hans] : [??] Guten Abend");
+    }
+
+    #[test]
+    fn game_line_text_segment_skips_codes_links_and_icons() {
+        // 0.18.0 : passage traduisible d'une ligne du jeu (message d'addon en anglais).
+        assert_eq!(text_segment("|cff33ff99DBM|r: Pull in 10 seconds, get ready").as_deref(), Some("Pull in 10 seconds, get ready"));
+        assert_eq!(
+            text_segment("You receive loot: |cffa335ee|Hitem:19019::::|h[Thunderfury, Blessed Blade of the Windseeker]|h|r").as_deref(),
+            Some("You receive loot:"),
+            "le nom de l'objet (lien) n'est jamais pris"
+        );
+        assert_eq!(text_segment("|TInterface\\Icons\\inv_misc_coin_01:0|t Thrall"), None);
+        assert_eq!(text_segment("Auto-loot is now turned off for everyone here").as_deref(), Some("Auto-loot is now turned off for everyone here"));
+        assert_eq!(text_segment("a b"), None);
     }
 
     #[test]

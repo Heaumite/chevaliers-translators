@@ -53,6 +53,11 @@ impl Hub {
                         self.inbox.entry(g).or_default().push(e);
                     }
                 }
+                Event::Deferred { id } => {
+                    if let Some(&g) = self.owner.get(&id) {
+                        self.inbox.entry(g).or_default().push(e);
+                    }
+                }
                 Event::Status(_) => {
                     if let Some(&g) = self.members.first() {
                         self.inbox.entry(g).or_default().push(e);

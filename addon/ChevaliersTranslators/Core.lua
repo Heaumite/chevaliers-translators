@@ -10,7 +10,7 @@ local ADDON, CT = ...
 
 -- Version des fichiers Lua (le .toc n'est relu qu'au démarrage du jeu : après une mise à jour et
 -- un /reload, il donnerait encore l'ancienne). Vérifiée contre l'application par un test.
-CT.VERSION = "0.17.9"
+CT.VERSION = "0.18.0"
 
 local floor = math.floor
 local format = string.format
@@ -275,7 +275,23 @@ CT.Print, CT.InLockdown, CT.MaxPayload, CT.Enqueue = Print, InLockdown, MaxPaylo
 -- numéros repartent du début.
 local SESSION = (floor(GetTime() * 1000) + floor((time and time() or 0) * 7)) % 255 + 1
 CT.SESSION = SESSION
-local aliveBuf, waitBuf = { 1, 0, 0, SESSION }, { 0 }
+local aliveBuf, waitBuf = { 1, 0, 0, SESSION, 0 }, { 0 }
+-- Images par seconde du jeu (0.18.0), dans la trame de vie : l'application dessine le chat et les
+-- bulles à ce rythme (sans dépasser la fréquence de l'écran). Repeinte seulement quand elles
+-- changent nettement (plus de 15 %), et au plus toutes les 2 s : le bandeau reste presque immobile.
+local fpsSent, fpsAt = 0, 0
+local function GameFps()
+  local v = GetFramerate and GetFramerate() or 0
+  if type(v) ~= "number" or v ~= v then return 0 end
+  return math.max(0, math.min(255, math.floor(v + 0.5)))
+end
+local function FpsToSend(now)
+  local v = GameFps()
+  if v > 0 and now - fpsAt >= 2 and math.abs(v - fpsSent) > math.max(3, fpsSent * 0.15) then
+    fpsSent, fpsAt = v, now
+  end
+  return fpsSent
+end
 -- Bandeau immobile quand il n'y a rien à envoyer (0.13.3) : la dernière trame de vie reste à
 -- l'écran au lieu de clignoter ; l'application la voit toujours, c'est son signe de vie.
 -- -1 : rien d'immobile ; -2 : signal d'attente ; sinon les drapeaux de la trame de vie affichée.
@@ -356,14 +372,16 @@ local function IdleItem()
     if idleShown >= 0 and GetTime() - idleCheck < 0.25 then return nil end
     idleCheck = GetTime()
     local f = ContextFlags()
-    -- Repeinte quand le contexte ou les réglages graphiques changent.
-    local key = f + 256 * gfxGen
+    local fps = FpsToSend(GetTime())
+    -- Repeinte quand le contexte, les réglages graphiques ou les images par seconde changent.
+    local key = f + 256 * gfxGen + 65536 * fps
     if idleShown == key then return nil end
     idleShown = key
     aliveBuf[2] = f
     aliveBuf[3] = gfxGen
+    aliveBuf[5] = fps
     rollingSeq = (rollingSeq + 1) % 65536
-    return { t = CT.FRAME_ALIVE, seq = rollingSeq, p = aliveBuf, n = 4 }
+    return { t = CT.FRAME_ALIVE, seq = rollingSeq, p = aliveBuf, n = 5 }
   end
   if not chatOn and CT.waiting then
     if idleShown == -2 then return nil end
@@ -383,12 +401,12 @@ end
 local ctxSent, ctxCheck = -1, 0
 local function SendContextNow()
   local f = ContextFlags()
-  local p = { 1, f, gfxGen, SESSION }
+  local p = { 1, f, gfxGen, SESSION, fpsSent }
   for i = phead, ptail do
-    if prio[i] and prio[i].t == CT.FRAME_ALIVE then prio[i].p = p end
+    if prio[i] and prio[i].t == CT.FRAME_ALIVE then prio[i].p, prio[i].n = p, 5 end
   end
-  EnqueuePrio(CT.FRAME_ALIVE, p, 4)
-  EnqueuePrio(CT.FRAME_ALIVE, p, 4)
+  EnqueuePrio(CT.FRAME_ALIVE, p, 5)
+  EnqueuePrio(CT.FRAME_ALIVE, p, 5)
   idleShown = -1
   ctxSent = f
 end
@@ -1133,16 +1151,22 @@ local TRAD_LANGS = { "SV", "NO", "DA", "FI", "PL", "CS", "SK", "HU", "RO", "BG",
 -- Contenu du menu, décrit une fois pour les deux systèmes de menus du jeu. Un seul niveau : un
 -- clic sur le bouton, un clic sur la langue (0.11). Régions en haut (Europe du Nord d'abord),
 -- langues courantes et mode automatique en bas (0.14.6).
+-- 0.18.0 : chaque langue suivie de son acronyme (« Français [FR] »), celui affiché dans le chat.
+local function LangLabel(c)
+  if c == "AUTO" then return LANG_NAMES[c] end
+  return LANG_NAMES[c] .. " [" .. c .. "]"
+end
+
 CT.TradMenu = function(add)
   add("title", "Langue du message envoyé")
   for i, r in ipairs(REGIONS) do
     if i > 1 then add("divider") end
     add("title", r[1])
-    for _, c in ipairs(r[2]) do add("radio", LANG_NAMES[c], c) end
+    for _, c in ipairs(r[2]) do add("radio", LangLabel(c), c) end
   end
   add("divider")
   add("title", "Saisie : langue détectée automatiquement")
-  for _, c in ipairs(MAIN_LANGS) do add("radio", LANG_NAMES[c], c) end
+  for _, c in ipairs(MAIN_LANGS) do add("radio", LangLabel(c), c) end
 end
 
 local function OpenTradMenu(owner)
@@ -1482,7 +1506,7 @@ end
 
 local function DevHelp()
   Print("Développement : test [n] [hz], stop, ping [texte], chat on|off, block [px], rate [hz], font, " ..
-    "miroir on|calage|off|sync|echantillon, perf on|off, essai [low|low-cpu|4b|4b-brouillon|4b-cpu|7b|12b|stop|fermer|aide], " ..
+    "miroir on|calage|off|sync|echantillon, perf on|off, essai [low|low-cpu|4b|4b-brouillon|4b-cpu|7b|12b|e2b|e4b|9b|stop|fermer|aide], " ..
     "tele auto|on|off (dispositif télévision)")
 end
 
@@ -1565,7 +1589,7 @@ SlashCmdList.CHEVALIERS = function(msg)
     if what == "aide" or what == "help" then
       Print("Tests en jeu des modèles (l'outil doit tourner : ct-outils tests-en-jeu) :")
       Print("  /chevaliers essai - série complète, environ 20 min, en restant dans WoW ; l'application se ferme à la fin")
-      Print("  /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b - un seul test (environ 4 min)")
+      Print("  /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b | e2b | e4b | 9b - un seul test (environ 4 min)")
       Print("  /chevaliers essai stop - arrête ; /chevaliers essai fermer - masque le panneau")
       return
     end

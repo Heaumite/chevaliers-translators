@@ -220,7 +220,7 @@ fn state_json(s: &Shared, lang: &str) -> Value {
                 // Langues du pack low, nommées par la page dans sa langue.
                 "codes_langues": if m.langs == catalog::Langs::Low { json!(["fr", "en", "es", "it", "de", "ru"]) } else { json!([]) },
                 "licence": m.license,
-                "qualite": m.quality,
+                "qualite": m.tier,
                 // Couleur du modèle dans la fenêtre (jauge, liste) : bleu, jaune, violet (0.16.6).
                 "teinte": catalog::tint(m),
                 "empreinte": e.footprint,
@@ -233,6 +233,8 @@ fn state_json(s: &Shared, lang: &str) -> Value {
                 "low": m.id == LOW_PACK.id,
                 // Pack du modèle (0.17.9) : low, moyen, high, ukrainien.
                 "pack": catalog::pack_tier(m),
+                "role": catalog::speed_role(m),
+                "categorie": m.tier,
                 "high": p.high().map(|h| h.id) == Some(m.id),
                 "conseille": p.downloads.iter().any(|d| d.id == m.id),
                 "rang": p.rank(m.id),
@@ -836,21 +838,28 @@ mod tests {
         // État : 4B = HIGH (le 7B est le pack des lecteurs ukrainiens, 0.17.1), low actif par défaut.
         let (_, body) = get(port, "/api/etat", &host, None, "GET");
         let v: Value = serde_json::from_str(&body).unwrap();
+        let by = |v: &Value, id: &str| v["modeles"].as_array().unwrap().iter().find(|m| m["id"] == id).cloned().unwrap();
         let ids: Vec<&str> = v["modeles"].as_array().unwrap().iter().map(|m| m["id"].as_str().unwrap()).collect();
-        assert_eq!(ids, ["milmmt-46-1b", "milmmt-46-4b", "salamandrata-7b", "milmmt-46-12b"]);
-        assert_eq!(v["modeles"][3]["pack"], "high");
-        assert_eq!(v["modeles"][1]["high"], true);
-        // Estimation : 4B conseillé et premier de la chaîne, sur la carte puis sur le
-        // processeur, puis le pack low.
-        assert_eq!(v["modeles"][1]["conseille"], true);
-        assert_eq!(v["modeles"][1]["rang"], 1);
-        assert_eq!(v["modeles"][1]["estimation"]["niveau"], "probable");
-        assert_eq!(v["estimation"]["chaine"][1], "MiLMMT-46 4B sur le processeur");
-        assert!(v["estimation"]["chaine"][2].as_str().unwrap().starts_with("MiLMMT-46 1B"));
-        assert_eq!(v["modeles"][2]["conseille"], false);
-        assert_eq!(v["modeles"][0]["actif"], true);
-        assert_eq!(v["modeles"][2]["lieu"], Value::Null);
-        assert!(v["modeles"][2]["raison"].as_str().unwrap().contains("lisent l'ukrainien"));
+        // 0.18.0 : sept modèles, deux par catégorie (rapide, qualité) et le pack ukrainien.
+        assert_eq!(ids, ["milmmt-46-1b", "gemma-4-e2b", "milmmt-46-4b", "gemma-4-e4b", "salamandrata-7b", "index-translate-9b", "milmmt-46-12b"]);
+        assert_eq!((by(&v, "gemma-4-e2b")["pack"].as_str(), by(&v, "gemma-4-e2b")["role"].as_str()), (Some("low"), Some("qualite")));
+        assert_eq!((by(&v, "milmmt-46-4b")["pack"].as_str(), by(&v, "milmmt-46-4b")["role"].as_str()), (Some("moyen"), Some("rapide")));
+        assert_eq!(by(&v, "milmmt-46-12b")["pack"], "high");
+        // Estimation (0.18.0) : Gemma 4 E4B le meilleur ici, premier de la chaîne (processeur) ;
+        // puis MiLMMT-46 4B sur la carte et sur le processeur ; la catégorie low ensuite.
+        assert_eq!(by(&v, "gemma-4-e4b")["high"], true);
+        assert_eq!(by(&v, "gemma-4-e4b")["rang"], 1);
+        assert_eq!(by(&v, "gemma-4-e4b")["estimation"]["niveau"], "sûr");
+        assert_eq!(by(&v, "milmmt-46-4b")["conseille"], true);
+        assert_eq!(by(&v, "milmmt-46-4b")["rang"], 2);
+        assert_eq!(by(&v, "milmmt-46-4b")["estimation"]["niveau"], "probable");
+        assert_eq!(v["estimation"]["chaine"][1], "MiLMMT-46 4B sur la carte graphique");
+        assert_eq!(v["estimation"]["chaine"][2], "MiLMMT-46 4B sur le processeur");
+        assert_eq!(by(&v, "index-translate-9b")["conseille"], false);
+        assert_eq!(by(&v, "salamandrata-7b")["conseille"], false);
+        assert_eq!(by(&v, "milmmt-46-1b")["actif"], true);
+        assert_eq!(by(&v, "salamandrata-7b")["lieu"], Value::Null);
+        assert!(by(&v, "salamandrata-7b")["raison"].as_str().unwrap().contains("lisent l'ukrainien"));
         // Action sans jeton : refusée ; modèle non proposé : erreur expliquée.
         assert_eq!(get(port, "/api/telecharger?id=milmmt-46-4b", &host, None, "POST").0, 403);
         let (code, err) = get(port, "/api/telecharger?id=salamandrata-7b", &host, Some("jeton"), "POST");
@@ -867,14 +876,14 @@ mod tests {
         assert_eq!(get(port, "/api/activer?id=milmmt-46-4b", &host, Some("jeton"), "POST").0, 200);
         let (_, body) = get(port, "/api/etat", &host, None, "GET");
         let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!(v["modeles"][1]["actif"], true);
-        assert_eq!(v["modeles"][0]["actif"], false);
+        assert_eq!(by(&v, "milmmt-46-4b")["actif"], true);
+        assert_eq!(by(&v, "milmmt-46-1b")["actif"], false);
         // Supprimer le modèle actif : retour au pack low ; le pack low ne se supprime pas.
         assert_eq!(get(port, "/api/supprimer?id=milmmt-46-4b", &host, Some("jeton"), "POST").0, 200);
         assert_eq!(get(port, "/api/supprimer?id=eurollm-1.7b", &host, Some("jeton"), "POST").0, 400);
         let (_, body) = get(port, "/api/etat", &host, None, "GET");
         let v: Value = serde_json::from_str(&body).unwrap();
-        assert_eq!((v["modeles"][0]["actif"].as_bool(), v["modeles"][1]["installe"].as_bool()), (Some(true), Some(false)));
+        assert_eq!((by(&v, "milmmt-46-1b")["actif"].as_bool(), by(&v, "milmmt-46-4b")["installe"].as_bool()), (Some(true), Some(false)));
         // Langue de la page (0.16.1) : gardée par l'application, reprise sans paramètre ; la
         // demande de la page passe avant ; langue inconnue refusée.
         assert_eq!(v["langue_choisie"], Value::Null);

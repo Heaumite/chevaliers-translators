@@ -59,6 +59,13 @@ pub fn full_series() -> Vec<Step> {
         Step { model: &ON_DEMAND[1], cpu: false, low: false, draft: false },
         // 0.17.9 : pack high (MiLMMT-46 12B), seulement s'il a été téléchargé.
         Step { model: &ON_DEMAND[2], cpu: false, low: false, draft: false },
+        // 0.18.0 : les modèles « qualité » de low et medium (Gemma 4), et le rapide de high,
+        // chacun seulement s'il a été téléchargé.
+        Step { model: &ON_DEMAND[3], cpu: false, low: false, draft: false },
+        Step { model: &ON_DEMAND[3], cpu: true, low: false, draft: false },
+        Step { model: &ON_DEMAND[4], cpu: false, low: false, draft: false },
+        Step { model: &ON_DEMAND[4], cpu: true, low: false, draft: false },
+        Step { model: &ON_DEMAND[5], cpu: false, low: false, draft: false },
     ]
 }
 
@@ -160,6 +167,11 @@ pub fn parse_request(text: &str) -> Request {
         "4b-brouillon" | "4b+" | "4b-draft" => Request::Test(Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: true }),
         "7b" => step(&ON_DEMAND[1], false, false),
         "12b" | "high" => step(&ON_DEMAND[2], false, false),
+        "e2b" => step(&ON_DEMAND[3], false, false),
+        "e2b-cpu" => step(&ON_DEMAND[3], true, false),
+        "e4b" => step(&ON_DEMAND[4], false, false),
+        "e4b-cpu" => step(&ON_DEMAND[4], true, false),
+        "9b" => step(&ON_DEMAND[5], false, false),
         "stop" | "arret" | "arrêt" => Request::Stop,
         "fermer" | "close" | "ok" => Request::Close,
         other => Request::Unknown(other.to_string()),
@@ -242,7 +254,7 @@ pub fn run(dir: std::path::PathBuf, out: std::path::PathBuf) -> Result<bool, Str
     let px = (sh as f32 / 70.0).clamp(15.0, 24.0);
     crate::say!("Tests en jeu : l'application attend les demandes de WoW (Ctrl+C pour arrêter).");
     crate::say!("Dans le chat de WoW : /chevaliers essai (série complète, l'application se ferme à la fin)");
-    crate::say!("  ou un seul test : /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b ; /chevaliers essai stop ; /chevaliers essai fermer");
+    crate::say!("  ou un seul test : /chevaliers essai low | low-cpu | 4b | 4b-brouillon | 4b-cpu | 7b | 12b | e2b | e4b | 9b ; /chevaliers essai stop ; /chevaliers essai fermer");
     crate::say!("Résultats : {}", out.display());
 
     let available = |m: &Model| crate::catalog::installed_in(&dir, m);
@@ -508,9 +520,16 @@ mod tests {
         let (_, st) = se.next_step(&all).unwrap();
         assert_eq!((st.model.id, st.cpu), ("milmmt-46-4b", true));
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
+        // 0.18.0 : Gemma 4 sur le processeur seulement (la carte a lâché).
+        for want in ["gemma-4-e2b", "gemma-4-e4b"] {
+            let (_, st) = se.next_step(&all).unwrap();
+            assert_eq!((st.model.id, st.cpu), (want, true));
+            se.record(st, Some(Verdict::Ok), true, "compatible".into());
+        }
         assert!(se.next_step(&all).is_none());
         let sum = se.summary();
-        assert_eq!(sum.len(), 7);
+        assert_eq!(sum.len(), 12);
+        assert!(sum[11].0.starts_with("Index-Translate 9B sur la carte graphique : sauté"), "{}", sum[11].0);
         assert!(sum[3].0.starts_with("MiLMMT-46 4B avec brouillon sur la carte graphique : sauté"), "{}", sum[3].0);
         assert!(sum[5].0.starts_with("SalamandraTA 7B v3 sur la carte graphique : sauté"));
         assert!(sum[6].0.starts_with("MiLMMT-46 12B sur la carte graphique : sauté"), "{}", sum[6].0);
@@ -551,7 +570,13 @@ mod tests {
         let (_, st) = se.next_step(&no7).unwrap();
         assert_eq!(st.model.id, "milmmt-46-12b");
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
-        assert!(se.next_step(&no7).is_none());
+        // Puis Gemma 4 E2B et E4B (carte, processeur) et Index-Translate 9B.
+        let mut rest = Vec::new();
+        while let Some((_, st)) = se.next_step(&no7) {
+            rest.push(format!("{}/{}", st.model.id, if st.cpu { "cpu" } else { "gpu" }));
+            se.record(st, Some(Verdict::Ok), true, "compatible".into());
+        }
+        assert_eq!(rest, ["gemma-4-e2b/gpu", "gemma-4-e2b/cpu", "gemma-4-e4b/gpu", "gemma-4-e4b/cpu", "index-translate-9b/gpu"]);
         assert!(se.summary()[5].0.ends_with("pas téléchargé : sauté"));
         // Pack low absent : le 4B avec brouillon est sauté.
         let mut se = Series::new(full_series());
@@ -560,6 +585,8 @@ mod tests {
         assert_eq!((st.model.id, st.draft), ("milmmt-46-4b", false));
         se.record(st, Some(Verdict::Ok), true, "compatible".into());
         assert_eq!(se.next_step(&no_low).unwrap().1.cpu, true);
+        assert_eq!(parse_request("essai e4b"), Request::Test(Step { model: &ON_DEMAND[4], cpu: false, low: false, draft: false }));
+        assert_eq!(parse_request("essai 9b"), Request::Test(Step { model: &ON_DEMAND[5], cpu: false, low: false, draft: false }));
         assert_eq!(parse_request("essai 4b-brouillon"), Request::Test(Step { model: &ON_DEMAND[0], cpu: false, low: false, draft: true }));
         let mut se = Series::new(full_series());
         se.stopped = true;

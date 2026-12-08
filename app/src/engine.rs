@@ -68,6 +68,9 @@ pub struct Job {
 #[derive(Debug)]
 pub enum Event {
     Done { id: u64, result: Result<String, String>, secs: f64, cached: bool },
+    /// Message reçu qui ne sera pas prêt à temps (0.18.0) : sa ligne s'affiche telle quelle tout
+    /// de suite, mais il reste à traduire ; la traduction remplacera la ligne à son arrivée.
+    Deferred { id: u64 },
     /// Modèle actif, repli, erreur de lancement : à afficher.
     Status(String),
     /// Modèle supérieur à proposer au joueur (mesures en jeu, 0.14).
@@ -160,9 +163,16 @@ fn focus() -> usize {
 }
 
 /// Rang d'une demande dans la file : priorité, puis fenêtre active d'abord, puis ancienneté.
-fn rank(j: &Job, focus: usize) -> (Priority, bool, Instant) {
-    (j.ask.priority, focus != 0 && j.ask.game != focus, j.queued)
+fn rank(j: &Job, focus: usize) -> (Priority, bool, i128) {
+    // 0.18.0 : messages reçus du plus récent au plus ancien (ce qui vient de s'afficher d'abord ;
+    // les plus anciens, différés au besoin, sont repris ensuite) ; demandes du joueur dans l'ordre.
+    let t = j.queued.saturating_duration_since(*EPOCH).as_nanos() as i128;
+    let age_key = if j.ask.priority == Priority::Received { -t } else { t };
+    (j.ask.priority, focus != 0 && j.ask.game != focus, age_key)
 }
+
+/// Origine des clés d'ordre de la file.
+static EPOCH: std::sync::LazyLock<Instant> = std::sync::LazyLock::new(|| Instant::now() - Duration::from_secs(86_400));
 
 /// Jeu fermé : son contexte ne compte plus.
 pub fn forget_game(game: usize) {
@@ -250,6 +260,10 @@ pub const PARALLEL: usize = crate::llama::SLOTS as usize;
 /// s'affiche telle quelle au bout de `mirror::HOLD_MAX` au plus, et la traduction la remplace à
 /// son arrivée : tout message dans une autre langue que celle du client est traduit.
 pub const RECEIVED_DEADLINE: Duration = Duration::from_secs(60);
+/// Messages différés (0.18.0) : traduits quand la file des messages reçus est vide, les plus
+/// récents d'abord ; au-delà de ce temps (lignes sorties du chat), abandonnés.
+pub const DEFERRED_MAX: Duration = Duration::from_secs(300);
+pub const DEFERRED_CAP: usize = 200;
 
 // --- Mémoire des phrases --------------------------------------------------------------------------
 
@@ -491,7 +505,8 @@ fn translate_piece(s: Server, piece: &str, src: &str, tgt: &str) -> Result<Strin
     let out = match s.bursts {
         Some(b) => {
             let (prompt, params) = burst::raw_prompt(s.port, path, &body)?;
-            burst::generate(s.port, &prompt, &params, 200, &|| b, None, &mut |_, _| {})?.text
+            let t = burst::generate(s.port, &prompt, &params, 200, &|| b, None, &mut |_, _| {})?.text;
+            bench::parse_reply(&serde_json::json!({ "content": t })).0
         }
         None => {
             let (code, b) = bench::http(s.port, "POST", path, Some(&body), Duration::from_secs(60))?;
@@ -512,6 +527,8 @@ struct Work {
     pieces: Vec<String>,
     outs: Vec<Option<String>>,
     started: Instant,
+    /// Traduit par le modèle de secours (0.18.0).
+    relief: bool,
 }
 
 impl Work {
@@ -519,7 +536,7 @@ impl Work {
         let prot = glossary::protect(&job.ask.text, job.ask.src, job.ask.tgt);
         let pieces = if prot.text.chars().filter(|c| c.is_alphabetic()).count() < 2 { Vec::new() } else { sentences(&prot.text) };
         let outs = pieces.iter().map(|p| mem.get(p, job.ask.src, job.ask.tgt, quality).map(String::from)).collect();
-        Work { job, prot, pieces, outs, started: Instant::now() }
+        Work { job, prot, pieces, outs, started: Instant::now(), relief: false }
     }
 
     fn missing(&self) -> Vec<String> {
@@ -546,7 +563,22 @@ fn server_exe(place: Place) -> Option<PathBuf> {
     order.iter().find_map(|r| catalog::runtime_build(&dir, r).map(|d| d.join(exe)).filter(|p| p.is_file()))
 }
 
-fn launch(cfg: &Config, plan: &Plan, pos: usize) -> Result<Running, (Failure, String)> {
+/// Lancement préparé (0.18.0) : ce qu'il faut pour charger un modèle, à part du plan, pour que le
+/// chargement se fasse dans un fil à côté (la traduction continue avec le modèle de secours).
+struct LaunchSpec {
+    exe: PathBuf,
+    model: PathBuf,
+    cand: Candidate,
+    threads: usize,
+    tuning: crate::llama::Tuning,
+    pos: usize,
+    port: u16,
+    log: PathBuf,
+    refused: PathBuf,
+    exe_key: String,
+}
+
+fn prepare(cfg: &Config, plan: &Plan, pos: usize, port: u16, log: PathBuf, allow_draft: bool) -> Result<LaunchSpec, (Failure, String)> {
     let c = plan.step(pos).ok_or((Failure::Crash, "étape inconnue".to_string()))?;
     let model = cfg.models.join(c.model.file);
     let exe = server_exe(c.place).ok_or((Failure::Crash, "moteur llama.cpp absent (installation --telecharger)".to_string()))?;
@@ -560,7 +592,8 @@ fn launch(cfg: &Config, plan: &Plan, pos: usize) -> Result<Running, (Failure, St
     // Brouillon (0.17.8) : le pack Europe sur la carte, avec le pack low comme brouillon, quand un
     // test en jeu sur ce PC a montré qu'il traduit ainsi plus vite sans plus de baisse d'images
     // par seconde (/chevaliers essai 4b-brouillon). Même traduction, mot pour mot.
-    if c.place == Place::Gpu
+    if allow_draft
+        && c.place == Place::Gpu
         && c.model.id == catalog::ON_DEMAND[0].id
         && catalog::installed_in(&cfg.models, &catalog::LOW_PACK)
         && catalog::draft_better(&catalog::read_trials(), c.model.file)
@@ -568,48 +601,55 @@ fn launch(cfg: &Config, plan: &Plan, pos: usize) -> Result<Running, (Failure, St
         tuning.draft = Some(cfg.models.join(catalog::LOW_PACK.file));
         crate::say!("[traduction] {} avec le brouillon {} (plus rapide au test en jeu sur ce PC)", c.model.name, catalog::LOW_PACK.name);
     }
-    let first = start_server(cfg, &exe, &model, c, plan, &tuning, pos);
+    Ok(LaunchSpec { exe, model, cand: c.clone(), threads: plan.threads, tuning, pos, port, log, refused, exe_key })
+}
+
+/// Chargement (dans un fil à part depuis la 0.18.0).
+fn run_launch(mut sp: LaunchSpec) -> Result<Running, (Failure, String)> {
+    let first = start_server(&sp);
     // Pas la place pour le brouillon : le modèle seul, ce n'est pas un échec du modèle.
     let first = match first {
-        Err((Failure::Memory, why)) if tuning.draft.is_some() => {
-            crate::say!("[traduction] brouillon sans la place ({why}) : {} seul", c.model.name);
-            tuning.draft = None;
-            start_server(cfg, &exe, &model, c, plan, &tuning, pos)
+        Err((Failure::Memory, why)) if sp.tuning.draft.is_some() => {
+            crate::say!("[traduction] brouillon sans la place ({why}) : {} seul", sp.cand.model.name);
+            sp.tuning.draft = None;
+            start_server(&sp)
         }
         r => r,
     };
     match first {
         // Moteur qui refuse le cache 8 bits (attention « flash » indisponible) : relancé sans, et
         // retenu pour les prochaines fois. Ce n'est pas un échec du modèle.
-        Err((Failure::Memory, why)) if tuning.kv_cache_8bit && crate::llama::kv_refused(&std::fs::read_to_string(&cfg.log).unwrap_or_default()) => {
+        Err((Failure::Memory, why)) if sp.tuning.kv_cache_8bit && crate::llama::kv_refused(&std::fs::read_to_string(&sp.log).unwrap_or_default()) => {
             crate::say!("[traduction] cache 8 bits refusé par ce moteur ({why}) : relance avec le cache ordinaire");
-            let mut list = std::fs::read_to_string(&refused).unwrap_or_default();
-            list.push_str(&exe_key);
+            let mut list = std::fs::read_to_string(&sp.refused).unwrap_or_default();
+            list.push_str(&sp.exe_key);
             list.push('\n');
-            let _ = std::fs::write(&refused, list);
-            tuning.kv_cache_8bit = false;
-            start_server(cfg, &exe, &model, c, plan, &tuning, pos)
+            let _ = std::fs::write(&sp.refused, list);
+            sp.tuning.kv_cache_8bit = false;
+            start_server(&sp)
         }
         r => r,
     }
 }
 
-fn start_server(
-    cfg: &Config,
-    exe: &Path,
-    model: &Path,
-    c: &Candidate,
-    plan: &Plan,
-    tuning: &crate::llama::Tuning,
-    pos: usize,
-) -> Result<Running, (Failure, String)> {
-    let log = std::fs::File::create(&cfg.log).map_err(|e| (Failure::Crash, format!("{} : {e}", cfg.log.display())))?;
-    let l = crate::llama::Launch { exe, model, port: cfg.port, place: c.place, threads: plan.threads, tuning };
+/// Chargement lancé dans un fil ; le résultat arrive par le canal.
+fn spawn_launch(sp: LaunchSpec) -> Receiver<Result<Running, (Failure, String)>> {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = tx.send(run_launch(sp));
+    });
+    rx
+}
+
+fn start_server(sp: &LaunchSpec) -> Result<Running, (Failure, String)> {
+    let c = &sp.cand;
+    let log = std::fs::File::create(&sp.log).map_err(|e| (Failure::Crash, format!("{} : {e}", sp.log.display())))?;
+    let l = crate::llama::Launch { exe: &sp.exe, model: &sp.model, port: sp.port, place: c.place, threads: sp.threads, tuning: &sp.tuning };
     let child = crate::llama::spawn(&l, log).map_err(|e| (Failure::Crash, e))?;
     let mut r = Running {
         child,
-        srv: Server { port: cfg.port, format: Format::guess(model), bursts: (c.place == Place::Gpu).then(Bursts::gentle) },
-        pos,
+        srv: Server { port: sp.port, format: Format::guess(&sp.model), bursts: (c.place == Place::Gpu).then(Bursts::gentle) },
+        pos: sp.pos,
         gap: c.min_gap(),
         quality: c.model.quality,
         label: Some(c.label()),
@@ -620,7 +660,7 @@ fn start_server(
             // Arrêt pendant le chargement : presque toujours la mémoire.
             return Err((Failure::Memory, format!("le serveur s'est arrêté pendant le chargement ({st})")));
         }
-        if let Ok((200, _)) = bench::http(cfg.port, "GET", "/health", None, Duration::from_secs(2)) {
+        if let Ok((200, _)) = bench::http(sp.port, "GET", "/health", None, Duration::from_secs(2)) {
             break;
         }
         if t0.elapsed() > Duration::from_secs(300) {
@@ -629,7 +669,7 @@ fn start_server(
         std::thread::sleep(Duration::from_millis(300));
     }
     if c.place == Place::Gpu {
-        let _ = crate::llama::apply_priority(r.child.id(), c.place, tuning);
+        let _ = crate::llama::apply_priority(r.child.id(), c.place, &sp.tuning);
         // Carte saturée une fois le modèle chargé (0.14.2 : seuil de saturation, plus de réserve).
         if let Some((_, free)) = bench::vram_now() {
             if free < bench::saturation_now() {
@@ -745,6 +785,56 @@ pub fn detour_target(
 }
 
 /// Mémoire vidéo libre en comptant celle du modèle chargé (s'il est sur la carte).
+/// Remet en file les traductions en cours du modèle principal (il change) ; celles du modèle de
+/// secours continuent (0.18.0).
+fn requeue_primary(busy: &mut HashMap<u64, Work>, queue: &mut VecDeque<Job>) {
+    let ids: Vec<u64> = busy.iter().filter(|(_, w)| !w.relief).map(|(k, _)| *k).collect();
+    for id in ids {
+        if let Some(w) = busy.remove(&id) {
+            queue.push_front(w.job);
+        }
+    }
+}
+
+/// Barreaux plus rapides que `cur` (0.18.0) : étapes suivantes de la chaîne au même endroit (carte
+/// ou processeur), installées, d'un modèle de rang plus bas, une par modèle, du plus proche au plus
+/// rapide.
+pub fn lower_rungs(plan: &Plan, cur: usize, installed: &dyn Fn(&Candidate) -> bool) -> Vec<crate::charge::Rung> {
+    let Some(c) = plan.step(cur) else { return Vec::new() };
+    let mut out: Vec<crate::charge::Rung> = Vec::new();
+    let mut seen: Vec<&str> = vec![c.model.id];
+    for p in cur + 1..plan.chain.len() {
+        if let Some(q) = plan.step(p) {
+            if q.place == c.place && q.model.quality < c.model.quality && installed(q) && !seen.contains(&q.model.id) {
+                seen.push(q.model.id);
+                out.push(crate::charge::Rung { pos: p, latency: rung_latency(q) });
+            }
+        }
+    }
+    out.sort_by_key(|r| std::cmp::Reverse(plan.step(r.pos).map_or(0, |q| q.model.quality)));
+    out
+}
+
+/// Barreau juste au-dessus de `cur`, sans dépasser le haut de l'échelle `home` (0.18.0).
+pub fn upper_rung(plan: &Plan, cur: usize, home: Option<usize>, installed: &dyn Fn(&Candidate) -> bool) -> Option<crate::charge::Rung> {
+    let c = plan.step(cur)?;
+    let h = plan.step(home?)?;
+    (0..plan.chain.len())
+        .filter_map(|p| plan.step(p).map(|q| (p, q)))
+        .filter(|(_, q)| q.place == c.place && q.model.quality > c.model.quality && q.model.quality <= h.model.quality && installed(q))
+        .min_by_key(|(_, q)| q.model.quality)
+        .map(|(p, q)| crate::charge::Rung { pos: p, latency: rung_latency(q) })
+}
+
+/// Temps d'un message estimé par la chaîne (borné : une étape jugée impossible compte 10 s).
+fn rung_latency(c: &Candidate) -> f64 {
+    if c.latency.is_finite() && c.latency > 0.0 {
+        c.latency.min(10.0)
+    } else {
+        10.0
+    }
+}
+
 fn available(plan: &Plan, running: Option<&Running>, free: u64) -> u64 {
     free + running.and_then(|r| plan.step(r.pos)).filter(|c| c.place == Place::Gpu).map_or(0, |c| c.footprint)
 }
@@ -775,6 +865,8 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
     };
     let (res_tx, res_rx) = mpsc::channel::<(u64, Result<Vec<String>, String>)>();
     let mut queue: VecDeque<Job> = VecDeque::new();
+    // Messages reçus différés (0.18.0) : jamais abandonnés tant que leur ligne peut être visible.
+    let mut deferred: VecDeque<Job> = VecDeque::new();
     let mut busy: HashMap<u64, Work> = HashMap::new();
     let mut running: Option<Running> = None;
     let mut next_wave = Instant::now();
@@ -783,6 +875,21 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
     let mut vram_at = Instant::now();
     let mut detour: Option<Detour> = None;
     let mut detour_failed: HashMap<String, Instant> = HashMap::new();
+    // Bascule selon le nombre de messages à traduire (0.18.0), sans avis au joueur.
+    let mut charge = crate::charge::Charge::new();
+    // Prochain chargement dû à une bascule automatique (charge, langue) : sans notification.
+    let mut quiet = false;
+    // Chargement du modèle principal dans un fil à part (0.18.0) : position et résultat attendu.
+    let mut loading: Option<(usize, Receiver<Result<Running, (Failure, String)>>)> = None;
+    // Modèle de secours (0.18.0) : le rapide de la catégorie low, gardé chargé à côté (port
+    // suivant) ; il traduit pendant les chargements du principal et quand le lot déborde.
+    let mut relief: Option<Running> = None;
+    let mut relief_gpu = false;
+    let mut relief_loading: Option<(bool, Receiver<Result<Running, (Failure, String)>>)> = None;
+    let mut relief_retry = Instant::now() + Duration::from_secs(5);
+    let mut relief_wave = Instant::now();
+    let relief_port = cfg.port.wrapping_add(1);
+    let relief_log = cfg.log.with_file_name("traduction-secours.log");
     let say = |s: String| {
         let _ = ev.send(Event::Status(s));
     };
@@ -830,6 +937,7 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
             }
             if replan {
                 detour = None;
+                charge.reset();
                 let free = bench::vram_sample().map(|(f, _, _)| available(&plan, running.as_ref(), f));
                 plan = plan_with_choice(&cfg, Some(&key)).0;
                 let best = gov.best_fit(&gov_steps(&plan, &installed), free, Instant::now());
@@ -837,9 +945,7 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                 let wanted = best.and_then(|b| plan.step(b)).map(|c| c.label());
                 if running.is_none() || current != wanted {
                     if running.take().is_some() {
-                        for (_, w) in busy.drain() {
-                            queue.push_front(w.job);
-                        }
+                        requeue_primary(&mut busy, &mut queue);
                         lat.clear();
                     }
                     pos = best;
@@ -883,46 +989,161 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                 ));
             }
         }
-        // (Re)lancement sur l'étape courante.
-        if running.is_none() && chosen {
+        // (Re)lancement sur l'étape courante, dans un fil à part (0.18.0) : pendant le chargement,
+        // le modèle de secours traduit.
+        if running.is_none() && chosen && loading.is_none() {
             if let Some(p) = pos {
                 say(format!("chargement de {}", step_label(&plan, p)));
-                match launch(&cfg, &plan, p) {
-                    Ok(r) => {
-                        say(format!("prêt : {}", step_label(&plan, p)));
-                        if let Some(c) = plan.step(p) {
-                            catalog::write_loaded(c.model.id);
-                        }
-                        lat.clear();
-                        running = Some(r);
-                    }
+                match prepare(&cfg, &plan, p, cfg.port, cfg.log.clone(), true) {
+                    Ok(sp) => loading = Some((p, spawn_launch(sp))),
                     Err((f, why)) => {
                         let c = plan.step(p).unwrap();
-                        // Modèle de détour qui ne se charge pas : retour au modèle d'avant, détour
-                        // pas réessayé avant 10 min.
-                        if detour.as_ref().is_some_and(|d| d.target == p) {
-                            detour_failed.insert(c.label(), Instant::now());
-                            pos = detour.take().and_then(|d| d.home);
-                            say(format!("{} : {why} ; détour abandonné, retour au modèle d'avant", c.label()));
-                            continue;
-                        }
-                        let mut again = String::new();
-                        if f == Failure::Memory {
-                            // Saturation au chargement : mis de côté un moment, pas interdit.
-                            let d = gov.saturated(&c.label(), Instant::now());
-                            pos = gov.lighter(&gov_steps(&plan, &installed), p, Instant::now());
-                            again = format!(" (repris au plus tôt dans {} min si la place revient)", d.as_secs() / 60);
-                        } else {
-                            note(c, f, &why);
-                            drop_choice(&key, c);
-                            pos = plan.fallback_if(p, f, &installed);
-                        }
-                        say(match pos {
-                            Some(q) => format!("{} : {why} ; repli sur {}{again}", c.label(), step_label(&plan, q)),
-                            None => format!("{} : {why} ; plus aucune étape possible, messages laissés tels quels{again}", c.label()),
-                        });
+                        note(c, f, &why);
+                        pos = plan.fallback_if(p, f, &installed);
+                        say(format!("{} : {why} ; repli", c.label()));
                         continue;
                     }
+                }
+            }
+        }
+        let landed = match loading.as_ref().map(|(p, rx)| (*p, rx.try_recv())) {
+            Some((p, Ok(res))) => Some((p, res)),
+            Some((_, Err(mpsc::TryRecvError::Disconnected))) => {
+                loading = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some((p, res)) = landed {
+            loading = None;
+            match res {
+                // Étape changée pendant le chargement : ce modèle n'est plus voulu.
+                Ok(_) if pos != Some(p) || running.is_some() => {}
+                Ok(r) => {
+                    // Bascule automatique (charge, langue) : journal seulement, pas d'avis en jeu.
+                    let tag = if std::mem::take(&mut quiet) { "prêt (bascule automatique)" } else { "prêt" };
+                    say(format!("{tag} : {}", step_label(&plan, p)));
+                    if let Some(c) = plan.step(p) {
+                        catalog::write_loaded(c.model.id);
+                    }
+                    lat.clear();
+                    running = Some(r);
+                }
+                Err(_) if pos != Some(p) => {}
+                Err((f, why)) => {
+                    let c = plan.step(p).unwrap();
+                    // Modèle de détour qui ne se charge pas : retour au modèle d'avant, détour
+                    // pas réessayé avant 10 min.
+                    if detour.as_ref().is_some_and(|d| d.target == p) {
+                        detour_failed.insert(c.label(), Instant::now());
+                        pos = detour.take().and_then(|d| d.home);
+                        say(format!("{} : {why} ; détour abandonné, retour au modèle d'avant", c.label()));
+                        continue;
+                    }
+                    let mut again = String::new();
+                    if f == Failure::Memory {
+                        // Saturation au chargement : le secours sur la carte d'abord (il est
+                        // facultatif), puis mis de côté un moment, pas interdit.
+                        if relief_gpu && relief.take().is_some() {
+                            relief_retry = Instant::now() + Duration::from_secs(300);
+                            say(format!("{} : {why} ; modèle de secours déchargé pour lui laisser la place", c.label()));
+                            continue;
+                        }
+                        let d = gov.saturated(&c.label(), Instant::now());
+                        pos = gov.lighter(&gov_steps(&plan, &installed), p, Instant::now());
+                        again = format!(" (repris au plus tôt dans {} min si la place revient)", d.as_secs() / 60);
+                    } else {
+                        note(c, f, &why);
+                        drop_choice(&key, c);
+                        pos = plan.fallback_if(p, f, &installed);
+                    }
+                    say(match pos {
+                        Some(q) => format!("{} : {why} ; repli sur {}{again}", c.label(), step_label(&plan, q)),
+                        None => format!("{} : {why} ; plus aucune étape possible, messages laissés tels quels{again}", c.label()),
+                    });
+                    continue;
+                }
+            }
+        }
+        // Modèle de secours (0.18.0) : chargé une fois le principal prêt, hors combat, si ce n'est
+        // pas déjà lui ; sur la carte s'il y a la place, sinon sur le processeur.
+        if let Some(rl) = relief.as_mut() {
+            if let Ok(Some(st)) = rl.child.try_wait() {
+                relief = None;
+                relief_retry = Instant::now() + Duration::from_secs(60);
+                let ids: Vec<u64> = busy.iter().filter(|(_, w)| w.relief).map(|(k, _)| *k).collect();
+                for id in ids {
+                    if let Some(w) = busy.remove(&id) {
+                        queue.push_front(w.job);
+                    }
+                }
+                say(format!("[secours] le modèle de secours s'est arrêté ({st})"));
+            }
+        }
+        let relief_landed = match relief_loading.as_ref().map(|(g, rx)| (*g, rx.try_recv())) {
+            Some((g, Ok(res))) => Some((g, res)),
+            Some((_, Err(mpsc::TryRecvError::Disconnected))) => {
+                relief_loading = None;
+                None
+            }
+            _ => None,
+        };
+        if let Some((g, res)) = relief_landed {
+            relief_loading = None;
+            match res {
+                Ok(r) => {
+                    say(format!("[secours] prêt : {}", r.label.clone().unwrap_or_default()));
+                    relief_gpu = g;
+                    relief = Some(r);
+                }
+                Err((_, why)) => {
+                    relief_retry = Instant::now() + Duration::from_secs(300);
+                    say(format!("[secours] pas de modèle de secours pour le moment ({why})"));
+                }
+            }
+        }
+        let primary_model = running.as_ref().and_then(|r| plan.step(r.pos)).map(|c| (c.model.id, c.place));
+        let low_installed = installed_model(&catalog::LOW_PACK);
+        // Principal déjà le rapide de la catégorie low : le secours ne servirait à rien.
+        if let (Some((id, place)), true) = (primary_model, relief.is_some()) {
+            if id == catalog::LOW_PACK.id && (place == Place::Gpu) == relief_gpu {
+                relief = None;
+                let ids: Vec<u64> = busy.iter().filter(|(_, w)| w.relief).map(|(k, _)| *k).collect();
+                for id in ids {
+                    if let Some(w) = busy.remove(&id) {
+                        queue.push_front(w.job);
+                    }
+                }
+            }
+        }
+        if chosen
+            && relief.is_none()
+            && relief_loading.is_none()
+            && Instant::now() >= relief_retry
+            && low_installed
+            && !in_combat()
+            && primary_model.is_some_and(|(id, _)| id != catalog::LOW_PACK.id)
+        {
+            relief_retry = Instant::now() + Duration::from_secs(60);
+            let step_at = |pl: Place| (0..plan.chain.len()).find(|&p| plan.step(p).is_some_and(|c| c.model.id == catalog::LOW_PACK.id && c.place == pl));
+            let head = crate::gouverneur::headroom(plan.card.as_ref().map_or(0, |c| c.dedicated));
+            let gpu_ok = step_at(Place::Gpu).and_then(|p| plan.step(p)).is_some_and(|c| {
+                bench::vram_sample().is_some_and(|(free, _, _)| free >= c.footprint + 2 * head)
+            });
+            // Sur le processeur seulement si le principal est sur la carte : deux modèles sur le
+            // processeur se disputeraient ses cœurs (et ceux de WoW).
+            let primary_cpu = primary_model.is_some_and(|(_, pl)| pl == Place::Cpu);
+            let target = if gpu_ok {
+                step_at(Place::Gpu).map(|p| (p, true))
+            } else if !primary_cpu {
+                step_at(Place::Cpu).map(|p| (p, false))
+            } else {
+                None
+            };
+            if let Some((p, g)) = target {
+                if let Ok(sp) = prepare(&cfg, &plan, p, relief_port, relief_log.clone(), false) {
+                    say(format!("[secours] chargement de {}", plan.step(p).map(|c| c.label()).unwrap_or_default()));
+                    relief_loading = Some((g, spawn_launch(sp)));
                 }
             }
         }
@@ -937,6 +1158,7 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
         for j in fresh {
             if j.ask.priority == Priority::Received {
                 session.message(Instant::now());
+                charge.arrival(Instant::now());
             }
             if let (Priority::Draft, Some(g)) = (j.ask.priority, j.ask.group) {
                 while let Some(k) = queue.iter().position(|q| q.ask.priority == Priority::Draft && q.ask.group == Some(g)) {
@@ -952,7 +1174,7 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
             let secs = w.started.elapsed().as_secs_f64();
             match r {
                 Ok(outs) => {
-                    let q = running.as_ref().map_or(1, |r| r.quality);
+                    let q = if w.relief { relief.as_ref().map_or(1, |r| r.quality) } else { running.as_ref().map_or(1, |r| r.quality) };
                     let mut it = outs.into_iter();
                     for (k, p) in w.pieces.iter().enumerate() {
                         if w.outs[k].is_none() {
@@ -962,13 +1184,20 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                         }
                     }
                     done(id, Ok(w.text()), secs, false);
-                    lat.push_back(secs);
-                    if lat.len() > 10 {
-                        lat.pop_front();
+                    // Temps du modèle principal seulement (celui que la bascule règle).
+                    if !w.relief {
+                        lat.push_back(secs);
+                        if lat.len() > 10 {
+                            lat.pop_front();
+                        }
+                        if let (Some(r), true) = (running.as_ref(), lat.len() >= 3) {
+                            charge.measured(r.pos, median(&lat));
+                        }
                     }
                 }
                 Err(e) => {
-                    let dead = running.as_mut().is_none_or(|r| matches!(r.child.try_wait(), Ok(Some(_))));
+                    let srv = if w.relief { relief.as_mut() } else { running.as_mut() };
+                    let dead = srv.is_none_or(|r| matches!(r.child.try_wait(), Ok(Some(_))));
                     if dead {
                         // Remis en tête : traduit par l'étape suivante.
                         queue.push_front(w.job);
@@ -983,10 +1212,9 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
             if let Ok(Some(st)) = r.child.try_wait() {
                 let p = r.pos;
                 running = None;
-                for (_, w) in busy.drain() {
-                    queue.push_front(w.job);
-                }
+                requeue_primary(&mut busy, &mut queue);
                 detour = None;
+                charge.reset();
                 let c = plan.step(p).unwrap();
                 let why = format!("le serveur de traduction s'est arrêté ({st})");
                 note(c, Failure::Crash, &why);
@@ -1001,14 +1229,13 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
         if lat.len() == 10 && m > catalog::MAX_LATENCY {
             if let Some(r) = running.take() {
                 detour = None;
+                charge.reset();
                 let c = plan.step(r.pos).unwrap();
                 note(c, Failure::Slow, &format!("latence médiane {m:.2} s;latence={m:.2}"));
                 drop_choice(&key, c);
                 pos = plan.fallback_if(r.pos, Failure::Slow, &installed);
                 say(format!("{} : trop lent en jeu ({m:.1} s par message) ; repli", c.label()));
-                for (_, w) in busy.drain() {
-                    queue.push_front(w.job);
-                }
+                requeue_primary(&mut busy, &mut queue);
                 lat.clear();
                 continue;
             }
@@ -1071,13 +1298,25 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                         format!("place revenue dans la mémoire vidéo ({} libres) : {from} -> {}", crate::hw::gib(free), to(Some(t))),
                     )),
                 };
-                if let Some((t, msg)) = change {
-                    detour = None;
-                    say(msg);
-                    if running.take().is_some() {
-                        for (_, w) in busy.drain() {
+                // Près de la saturation, le secours sur la carte part d'abord (il est facultatif).
+                if let (crate::gouverneur::Move::Down(_), true, true) = (mv, relief_gpu, relief.is_some()) {
+                    relief = None;
+                    relief_retry = Instant::now() + Duration::from_secs(300);
+                    let ids: Vec<u64> = busy.iter().filter(|(_, w)| w.relief).map(|(k, _)| *k).collect();
+                    for id in ids {
+                        if let Some(w) = busy.remove(&id) {
                             queue.push_front(w.job);
                         }
+                    }
+                    say(format!("[secours] mémoire vidéo presque pleine ({} libres) : modèle de secours déchargé", crate::hw::gib(free)));
+                    continue;
+                }
+                if let Some((t, msg)) = change {
+                    detour = None;
+                    charge.reset();
+                    say(msg);
+                    if running.take().is_some() {
+                        requeue_primary(&mut busy, &mut queue);
                         lat.clear();
                     }
                     pos = t;
@@ -1092,7 +1331,21 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
         let wave_busy = busy.values().any(|w| w.job.ask.priority == Priority::Received);
         for k in overdue(&queue, now, expected, next_wave, wave_busy, gap).into_iter().rev() {
             let j = queue.remove(k).unwrap();
+            // Différé (0.18.0) : la ligne s'affiche telle quelle, la traduction suivra.
+            let _ = ev.send(Event::Deferred { id: j.id });
+            deferred.push_back(j);
+        }
+        while deferred.len() > DEFERRED_CAP || deferred.front().is_some_and(|j| now.saturating_duration_since(j.queued) > DEFERRED_MAX) {
+            let j = deferred.pop_front().unwrap();
             done(j.id, Err("trop ancien".into()), 0.0, false);
+        }
+        // File des messages reçus vide : le plus récent des différés y repart (horloge remise à
+        // zéro : il n'est pas aussitôt redifféré).
+        if !queue.iter().any(|j| j.ask.priority == Priority::Received) {
+            if let Some(mut j) = deferred.pop_back() {
+                j.queued = now;
+                queue.push_back(j);
+            }
         }
         // Détour (0.17.6) : langue que le modèle actif ne sait pas traduire (hors combat) ; retour
         // au modèle d'avant une minute après le dernier message dans une telle langue.
@@ -1121,10 +1374,10 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                                 step_label(&plan, q)
                             ));
                             detour = Some(Detour { home: Some(r.pos), target: q, last_need: now });
+                            charge.reset();
+                            quiet = true;
                             running = None;
-                            for (_, w) in busy.drain() {
-                                queue.push_front(w.job);
-                            }
+                            requeue_primary(&mut busy, &mut queue);
                             lat.clear();
                             pos = Some(q);
                             continue;
@@ -1137,6 +1390,7 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                     } else if now.saturating_duration_since(d.last_need) >= DETOUR_STAY && busy.is_empty() {
                         let home = d.home;
                         detour = None;
+                    charge.reset();
                         say(format!(
                             "plus de message dans une langue que le modèle d'avant ne traduit pas : retour sur {}",
                             home.map(|h| step_label(&plan, h)).unwrap_or_else(|| "le modèle d'avant".into())
@@ -1144,14 +1398,51 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                         running = None;
                         lat.clear();
                         pos = home;
+                        quiet = true;
                         continue;
                     }
                 }
             }
         }
-        let Some(r) = running.as_ref() else {
-            // Premier modèle pas encore choisi : la file attend (il est chargé au tour suivant).
-            if !chosen {
+        // Bascule selon la charge (0.18.0) : le modèle suit le lot de messages à traduire, presque
+        // en temps réel, sans rien annoncer sur le jeu. Descente directe au barreau qui vide le lot
+        // à temps ; remontée d'un barreau à la fois quand le chat se calme. Le secours traduit
+        // pendant les chargements.
+        if let (Some(r), None, None) = (running.as_ref(), detour.as_ref(), loading.as_ref()) {
+            let pending = queue.iter().chain(busy.values().map(|w| &w.job)).filter(|j| j.ask.priority == Priority::Received).count() + deferred.len();
+            if let Some(c) = plan.step(r.pos) {
+                let cur = crate::charge::Rung { pos: r.pos, latency: rung_latency(c) };
+                let below = lower_rungs(&plan, r.pos, &installed);
+                let above = upper_rung(&plan, r.pos, charge.home(), &installed);
+                let target = match charge.decide(cur, &below, above, pending, PARALLEL, in_combat(), now) {
+                    crate::charge::Switch::Stay => None,
+                    crate::charge::Switch::Down(t) => {
+                        say(format!(
+                            "[charge] {pending} message(s) en attente ({:.1} par seconde) : {} -> {}",
+                            charge.rate(now),
+                            step_label(&plan, r.pos),
+                            step_label(&plan, t)
+                        ));
+                        Some(t)
+                    }
+                    crate::charge::Switch::Up(t) => {
+                        say(format!("[charge] chat plus calme : {} -> {}", step_label(&plan, r.pos), step_label(&plan, t)));
+                        Some(t)
+                    }
+                };
+                if let Some(t) = target {
+                    running = None;
+                    requeue_primary(&mut busy, &mut queue);
+                    lat.clear();
+                    pos = Some(t);
+                    quiet = true;
+                    continue;
+                }
+            }
+        }
+        if running.is_none() && relief.is_none() {
+            // Premier modèle pas encore choisi, ou un chargement en cours : la file attend.
+            if !chosen || loading.is_some() || relief_loading.is_some() || pos.is_some() {
                 continue;
             }
             // Aucun modèle : rien ne sera traduit.
@@ -1159,31 +1450,53 @@ fn worker(cfg: Config, jobs: Receiver<Job>, ev: Sender<Event>) {
                 done(j.id, Err("aucun modèle actif".into()), 0.0, false);
             }
             continue;
-        };
-        let wave_ok = now >= next_wave && !busy.values().any(|w| w.job.ask.priority == Priority::Received);
-        let picked = pick(&queue, PARALLEL.saturating_sub(busy.len()), wave_ok);
-        if picked.is_empty() {
-            continue;
         }
-        let mut chosen: Vec<Job> = Vec::new();
-        let mut sorted = picked.clone();
-        sorted.sort_unstable_by(|a, b| b.cmp(a));
-        for k in sorted {
-            chosen.push(queue.remove(k).unwrap());
-        }
+        // Répartition (0.18.0) : le modèle principal prend ce qu'il peut (demandes du joueur
+        // d'abord, puis les messages reçus du plus récent au plus ancien) ; le secours prend le
+        // débordement des messages reçus, et tout pendant un chargement du principal.
         let f = focus();
-        chosen.sort_by_key(|j| rank(j, f));
-        if chosen.iter().any(|j| j.ask.priority == Priority::Received) {
-            next_wave = now + Duration::from_secs_f64(r.gap);
+        let mut chosen_jobs: Vec<(Job, bool)> = Vec::new();
+        if let Some(r) = running.as_ref() {
+            let primary_n = busy.values().filter(|w| !w.relief).count();
+            let wave_ok = now >= next_wave && !busy.values().any(|w| !w.relief && w.job.ask.priority == Priority::Received);
+            let mut picked = pick(&queue, PARALLEL.saturating_sub(primary_n), wave_ok);
+            picked.sort_unstable_by(|a, b| b.cmp(a));
+            let mut got: Vec<Job> = picked.into_iter().map(|k| queue.remove(k).unwrap()).collect();
+            got.sort_by_key(|j| rank(j, f));
+            if got.iter().any(|j| j.ask.priority == Priority::Received) {
+                next_wave = now + Duration::from_secs_f64(r.gap);
+            }
+            chosen_jobs.extend(got.into_iter().map(|j| (j, false)));
         }
-        for job in chosen {
-            let w = Work::new(job, &mem, r.quality);
+        if let Some(rl) = relief.as_ref() {
+            let relief_n = busy.values().filter(|w| w.relief).count();
+            let free = PARALLEL.saturating_sub(relief_n);
+            if free > 0 && now >= relief_wave {
+                let alone = running.is_none();
+                let mut idx: Vec<usize> = (0..queue.len()).filter(|&i| alone || queue[i].ask.priority == Priority::Received).collect();
+                idx.sort_by_key(|&i| rank(&queue[i], f));
+                idx.truncate(free);
+                idx.sort_unstable_by(|a, b| b.cmp(a));
+                let got: Vec<Job> = idx.into_iter().map(|k| queue.remove(k).unwrap()).collect();
+                if !got.is_empty() {
+                    relief_wave = now + Duration::from_secs_f64(rl.gap);
+                }
+                chosen_jobs.extend(got.into_iter().map(|j| (j, true)));
+            }
+        }
+        for (job, by_relief) in chosen_jobs {
+            let Some(srv_run) = (if by_relief { relief.as_ref() } else { running.as_ref() }) else {
+                queue.push_front(job);
+                continue;
+            };
+            let mut w = Work::new(job, &mem, srv_run.quality);
+            w.relief = by_relief;
             let missing = w.missing();
             if missing.is_empty() {
                 done(w.job.id, Ok(w.text()), 0.0, true);
                 continue;
             }
-            let (srv, tx, id) = (r.srv, res_tx.clone(), w.job.id);
+            let (srv, tx, id) = (srv_run.srv, res_tx.clone(), w.job.id);
             let (src, tgt) = (w.job.ask.src, w.job.ask.tgt);
             std::thread::spawn(move || {
                 let r: Result<Vec<String>, String> = missing.iter().map(|p| translate_piece(srv, p, src, tgt)).collect();
@@ -1251,14 +1564,16 @@ mod tests {
         ]
         .into_iter()
         .collect();
-        // Vague permise, 4 emplacements libres : envoi, brouillon, puis les deux plus anciens reçus.
-        assert_eq!(pick_for(&q, 4, true, 0), vec![3, 2, 0, 1]);
+        // Vague permise, 4 emplacements libres : envoi, brouillon, puis les deux reçus les plus
+        // récents (0.18.0 : du plus récent au plus ancien).
+        assert_eq!(pick_for(&q, 4, true, 0), vec![3, 2, 4, 1]);
         // Hors vague : seulement les demandes du joueur.
         assert_eq!(pick_for(&q, 4, false, 0), vec![3, 2]);
         assert_eq!(pick_for(&q, 1, true, 0), vec![3]);
         assert!(pick_for(&q, 0, true, 0).is_empty());
         // Plusieurs WoW (0.15.1) : à priorité égale, la fenêtre active passe devant, même avec des
-        // messages plus récents ; sans fenêtre active, l'ancienneté seule compte.
+        // messages plus récents ; sans fenêtre active, les demandes du joueur dans l'ordre et les
+        // messages reçus du plus récent au plus ancien.
         let in_game = |id, p, age, game| Job { ask: Ask { game, ..job(id, p, age).ask }, ..job(id, p, age) };
         let q: VecDeque<Job> = [
             in_game(1, Priority::Received, 900, 1),
@@ -1271,12 +1586,12 @@ mod tests {
         .collect();
         // 0.17.7 : la fenêtre active (2) a un message reçu en attente ; ceux du jeu 1 attendent.
         assert_eq!(pick_for(&q, 5, true, 2), vec![4, 3, 2]);
-        assert_eq!(pick_for(&q, 3, true, 1), vec![3, 4, 0]);
-        assert_eq!(pick_for(&q, 5, true, 0), vec![3, 4, 0, 1, 2]);
+        assert_eq!(pick_for(&q, 3, true, 1), vec![3, 4, 1]);
+        assert_eq!(pick_for(&q, 5, true, 0), vec![3, 4, 2, 1, 0]);
         // Rien à traduire pour la fenêtre active : un seul message de fond par vague.
         let q: VecDeque<Job> = [in_game(1, Priority::Received, 900, 1), in_game(2, Priority::Received, 800, 1)].into_iter().collect();
-        assert_eq!(pick_for(&q, 4, true, 2), vec![0]);
-        assert_eq!(pick_for(&q, 4, true, 1), vec![0, 1]);
+        assert_eq!(pick_for(&q, 4, true, 2), vec![1]);
+        assert_eq!(pick_for(&q, 4, true, 1), vec![1, 0]);
         // Un message reçu qui ne serait pas prêt avant 60 s n'est pas lancé.
         let expected = Duration::from_millis(1500);
         assert!(!too_late(&q[0], Instant::now(), expected));
@@ -1288,14 +1603,15 @@ mod tests {
     #[test]
     fn a_flood_of_received_messages_is_given_up_early() {
         let now = Instant::now();
-        // 170 messages reçus d'un coup : 1,5 s par vague de 4. Les 40 premières vagues (160
-        // messages) finissent avant 60 s, les suivants non : abandonnés tout de suite.
+        // 170 messages reçus d'un coup : 1,5 s par vague de 4. Les plus récents passent d'abord
+        // (0.18.0) : 40 vagues (160 messages) finissent avant 60 s ; les 10 plus anciens non :
+        // différés tout de suite (ligne affichée telle quelle, traduits ensuite).
         let q: VecDeque<Job> = (0..170).map(|i| job(i, Priority::Received, 0)).chain([job(999, Priority::Send, 0)]).collect();
         let late = overdue(&q, now, Duration::from_millis(1500), now, false, Duration::ZERO);
-        assert_eq!(late, (160..170).collect::<Vec<_>>());
+        assert_eq!(late, (0..10).collect::<Vec<_>>());
         // Une vague en cours et des vagues espacées de 15 s : quatre vagues passent.
         let late = overdue(&q, now, Duration::from_millis(1500), now, true, Duration::from_secs(15));
-        assert_eq!(late, (16..170).collect::<Vec<_>>());
+        assert_eq!(late, (0..154).collect::<Vec<_>>());
         // Peu de messages : rien n'est abandonné.
         let few: VecDeque<Job> = (0..3).map(|i| job(i, Priority::Received, 500)).collect();
         assert!(overdue(&few, now, Duration::from_millis(1500), now, false, Duration::ZERO).is_empty());
@@ -1355,7 +1671,8 @@ mod tests {
         let p = estimate(&h, &|_| None, &catalog::Trials::new(), Conditions { size: Some((3840, 1600)), ..Conditions::worst() });
         let label = |i: Option<usize>| i.and_then(|i| p.step(i)).map(|c| format!("{}/{}", c.model.id, c.place.code()));
         let low = (0..p.chain.len()).find(|&i| p.step(i).is_some_and(|c| c.model.id == "milmmt-46-1b")).unwrap();
-        let all = |_: &Candidate| true;
+        // Modèles MiLMMT-46 installés seulement (0.18.0 : Gemma 4 E4B passerait devant).
+        let all = |c: &Candidate| c.model.id.starts_with("milmmt");
         let never = |_: &str| false;
         let gpu = detour_target(&p, low, "pl", "fr", &all, Some(16 * crate::hw::GIB), &never);
         assert_eq!(label(gpu).as_deref(), Some("milmmt-46-4b/gpu"));
@@ -1367,6 +1684,38 @@ mod tests {
         // Seul le pack low installé : il ne bascule pas sur lui-même.
         let only_low = |c: &Candidate| c.model.id == "milmmt-46-1b" && c.place == p.step(low).unwrap().place;
         assert_eq!(detour_target(&p, low, "pl", "fr", &only_low, None, &never), None);
+    }
+
+    #[test]
+    fn the_ladder_goes_down_by_quality_at_the_same_place_and_back_up_to_home() {
+        // 0.18.0 : échelle de la bascule selon la charge, sur la carte de référence avec tous les
+        // modèles installés (Gemma 4 E4B y passe sur le processeur, d'après l'estimation) : sous
+        // E4B, MiLMMT-46 4B, Gemma 4 E2B, MiLMMT-46 1B, au même endroit ; au-dessus du 1B, E2B,
+        // sans dépasser le haut de l'échelle.
+        use crate::plan::{estimate, tests_support::pc, Conditions};
+        let h = pc("AMD Radeon RX 6950 XT", 0x1002, 16, 8);
+        let p = estimate(&h, &|_| None, &catalog::Trials::new(), Conditions { size: Some((2560, 1440)), cap: Some(60.0), ..Conditions::worst() });
+        let at = |id: &str, place: Place| (0..p.chain.len()).find(|&i| p.step(i).is_some_and(|c| c.model.id == id && c.place == place));
+        let all = |_: &Candidate| true;
+        let ids = |v: Vec<crate::charge::Rung>| v.iter().map(|r| p.step(r.pos).unwrap().model.id).collect::<Vec<_>>();
+        let names: Vec<String> = p.chain.iter().map(|&i| p.candidates[i].label()).collect();
+        let e4 = at("gemma-4-e4b", Place::Cpu).unwrap_or_else(|| panic!("{names:?}"));
+        assert_eq!(ids(lower_rungs(&p, e4, &all)), ["milmmt-46-4b", "gemma-4-e2b", "milmmt-46-1b"], "{names:?}");
+        assert!(lower_rungs(&p, e4, &all).iter().all(|r| p.step(r.pos).unwrap().place == Place::Cpu));
+        let g1 = at("milmmt-46-1b", Place::Cpu).unwrap();
+        assert!(lower_rungs(&p, g1, &all).is_empty());
+        let up = upper_rung(&p, g1, Some(e4), &all).unwrap();
+        assert_eq!(p.step(up.pos).unwrap().model.id, "gemma-4-e2b");
+        assert!(upper_rung(&p, g1, None, &all).is_none(), "déjà en haut de l'échelle : pas de remontée");
+        let g4 = at("milmmt-46-4b", Place::Cpu).unwrap();
+        assert!(upper_rung(&p, e4, Some(e4), &all).is_none());
+        assert_eq!(p.step(upper_rung(&p, g4, Some(e4), &all).unwrap().pos).unwrap().model.id, "gemma-4-e4b");
+        // Sur la carte : sous le 4B, E2B puis le 1B.
+        let c4 = at("milmmt-46-4b", Place::Gpu).unwrap();
+        assert_eq!(ids(lower_rungs(&p, c4, &all)), ["gemma-4-e2b", "milmmt-46-1b"]);
+        // Gemma 4 E2B pas installé : sauté.
+        let no_e2b = |c: &Candidate| c.model.id != "gemma-4-e2b";
+        assert_eq!(ids(lower_rungs(&p, e4, &no_e2b)), ["milmmt-46-4b", "milmmt-46-1b"]);
     }
 
     #[test]

@@ -66,8 +66,14 @@ pub struct Model {
     pub size: u64,
     pub langs: Langs,
     pub license: &'static str,
-    /// Qualité de traduction attendue, de 1 à 3 (provisoire jusqu'au comparatif S4b).
+    /// Rang de qualité (0.18.0 : de 1 à 6, du plus rapide au meilleur) : ordre de la chaîne, et de
+    /// la bascule selon le nombre de messages.
     pub quality: u8,
+    /// Catégorie (0.18.0) : 1 low, 2 medium, 3 high (étoiles de la fenêtre).
+    pub tier: u8,
+    /// Modèle rapide de sa catégorie (plus de messages traduits) ; sinon le lent (meilleure
+    /// traduction).
+    pub fast: bool,
     /// Assez léger pour tourner sur le processeur (8 cœurs) si la carte ne convient pas.
     pub cpu_ok: bool,
     /// Langues de lecture dont ce modèle est le pack (0.17.1) ; vide : toutes. Un modèle réservé
@@ -89,6 +95,8 @@ pub static LOW_PACK: Model = Model {
     langs: Langs::All,
     license: "conditions Gemma",
     quality: 1,
+    tier: 1,
+    fast: true,
     cpu_ok: true,
     only_for: &[],
 };
@@ -105,9 +113,8 @@ pub const PACK_LOW_URL: &str =
 /// COMET 84,5 au banc du 22/11/2026, comme SalamandraTA 7B (84,1), au-dessus de TranslateGemma 4B
 /// (82,7).
 pub const PACK_EUROPE_SIZE: u64 = 1_970_906_400;
-/// 0.17.9 : pack moyen (★★☆), entre le pack low (MiLMMT-46 1B, ★☆☆) et le pack high (MiLMMT-46
-/// 12B, ★★★).
-pub const PACK_EUROPE_QUALITY: u8 = 2;
+/// 0.18.0 : rapide de la catégorie medium (★★☆), sous Gemma 4 E4B.
+pub const PACK_EUROPE_QUALITY: u8 = 3;
 
 /// Adresse du pack Europe (0.17.1) : fichier de la version « pack-europe-1 » du dépôt, construit
 /// par GitHub Actions (workflow « Pack Europe », outils/pack_europe.py).
@@ -120,10 +127,30 @@ pub const PACK_EUROPE_URL: &str =
 pub const PACK_HIGH_FILE: &str = "MiLMMT-46-12B-v1.0.i1-IQ4_XS.gguf";
 pub const PACK_HIGH_SIZE: u64 = 6_550_963_936;
 
-/// Modèles 23 langues, téléchargés sur demande, du plus léger au plus lourd.
+/// Gemma 4 (Google, 0.18.0, licence Apache 2.0), fichiers Q4_0 de ggml-org à révision fixée. Les
+/// plongements par couche (« per-layer embeddings ») restent en mémoire vive (couche d'entrée de
+/// llama.cpp) : sur la carte, seul le reste (≈ 1,5 Go pour E2B, 3,0 Go pour E4B).
+pub const GEMMA4_E2B_FILE: &str = "gemma-4-E2B-it-Q4_0.gguf";
+pub const GEMMA4_E2B_SIZE: u64 = 2_841_481_184;
+/// Plongements par couche d'E2B (1,32 Go, en mémoire vive).
+pub const GEMMA4_E2B_PLE: u64 = 1_320_000_000;
+pub const GEMMA4_E4B_FILE: &str = "gemma-4-E4B-it-Q4_0.gguf";
+pub const GEMMA4_E4B_SIZE: u64 = 4_590_807_392;
+pub const GEMMA4_E4B_PLE: u64 = 1_590_000_000;
+/// Index-Translate-9B (bilibili, sur Qwen3.5, 0.18.0, licence Apache 2.0), IQ4_XS de l'éditeur.
+pub const INDEX_9B_FILE: &str = "Index-Translate-9B.IQ4_XS.gguf";
+pub const INDEX_9B_SIZE: u64 = 5_357_874_624;
+
+/// Modèles téléchargés sur demande (ou selon la place), dans l'ordre historique (les indices 0 à
+/// 2 sont cités ailleurs : 4B, SalamandraTA, 12B).
 /// TranslateGemma 12B retiré le 09/11/2026 : peu de PC le font tourner à côté de WoW.
 /// TranslateGemma 4B remplacé le 22/11/2026 par MiLMMT-46 4B (pack Europe, voir `RETIRED`).
-pub static ON_DEMAND: [Model; 3] = [
+///
+/// Catégories (0.18.0), un modèle rapide et un lent dans chacune (banc du 08/12/2026, COMET chat) :
+/// - low : MiLMMT-46 1B (rapide, 79,9) et Gemma 4 E2B (lent, 83,1) ;
+/// - medium : MiLMMT-46 4B (rapide, 83,4) et Gemma 4 E4B (lent, 85,4) ;
+/// - high : Index-Translate-9B (rapide) et MiLMMT-46 12B (lent), pas mesurés ici.
+pub static ON_DEMAND: [Model; 6] = [
     Model {
         id: "milmmt-46-4b",
         name: "MiLMMT-46 4B",
@@ -133,6 +160,8 @@ pub static ON_DEMAND: [Model; 3] = [
         langs: Langs::All,
         license: "conditions Gemma",
         quality: PACK_EUROPE_QUALITY,
+        tier: 2,
+        fast: true,
         cpu_ok: true,
         only_for: &[],
     },
@@ -147,7 +176,9 @@ pub static ON_DEMAND: [Model; 3] = [
         size: 4_850_334_784,
         langs: Langs::All,
         license: "GPL-3.0",
-        quality: 2,
+        quality: 4,
+        tier: 2,
+        fast: false,
         cpu_ok: false,
         only_for: &["uk"],
     },
@@ -161,21 +192,81 @@ pub static ON_DEMAND: [Model; 3] = [
         size: PACK_HIGH_SIZE,
         langs: Langs::All,
         license: "conditions Gemma",
-        quality: 3,
+        quality: 6,
+        tier: 3,
+        fast: false,
+        cpu_ok: false,
+        only_for: &[],
+    },
+    // Lent de la catégorie low (0.18.0) : COMET chat 83,1 contre 79,9 pour MiLMMT-46 1B, aussi
+    // rapide sur le processeur (1,59 s par message contre 1,87), ≈ 1,5 Go sur la carte.
+    Model {
+        id: "gemma-4-e2b",
+        name: "Gemma 4 E2B",
+        file: GEMMA4_E2B_FILE,
+        url: "https://huggingface.co/ggml-org/gemma-4-E2B-it-GGUF/resolve/2a8538c2e2d4687953a86c422c7c623cfd022880/gemma-4-E2B-it-Q4_0.gguf",
+        size: GEMMA4_E2B_SIZE,
+        langs: Langs::All,
+        license: "Apache 2.0",
+        quality: 2,
+        tier: 1,
+        fast: false,
+        cpu_ok: true,
+        only_for: &[],
+    },
+    // Lent de la catégorie medium (0.18.0) : COMET chat 85,4 contre 83,4 pour MiLMMT-46 4B
+    // (+2,1, significatif), ≈ 3,0 Go sur la carte.
+    Model {
+        id: "gemma-4-e4b",
+        name: "Gemma 4 E4B",
+        file: GEMMA4_E4B_FILE,
+        url: "https://huggingface.co/ggml-org/gemma-4-E4B-it-GGUF/resolve/8903cb408c7df39cde2ed15fac397e6d7be92951/gemma-4-E4B-it-Q4_0.gguf",
+        size: GEMMA4_E4B_SIZE,
+        langs: Langs::All,
+        license: "Apache 2.0",
+        quality: 4,
+        tier: 2,
+        fast: false,
+        cpu_ok: true,
+        only_for: &[],
+    },
+    // Rapide de la catégorie high (0.18.0) : plus léger que le 12B (5,4 Go), 150 langues ; FLORES
+    // COMET 87,9 annoncé par l'éditeur (TranslateGemma 12B : 87,3). Sur la carte seulement.
+    Model {
+        id: "index-translate-9b",
+        name: "Index-Translate 9B",
+        file: INDEX_9B_FILE,
+        url: "https://huggingface.co/IndexTeam/Index-Translate-9B-GGUF/resolve/645939fbab839a656f1bc39975a872bc8ad749f8/Index-Translate-9B.IQ4_XS.gguf",
+        size: INDEX_9B_SIZE,
+        langs: Langs::All,
+        license: "Apache 2.0",
+        quality: 5,
+        tier: 3,
+        fast: true,
         cpu_ok: false,
         only_for: &[],
     },
 ];
 
-/// Pack de chaque modèle (0.17.9) : low (MiLMMT-46 1B), moyen (4B), high (12B), et le pack des
-/// lecteurs ukrainiens.
+/// Catégorie de chaque modèle (0.18.0) : low, medium, high, et le pack des lecteurs ukrainiens.
 pub fn pack_tier(m: &Model) -> Option<&'static str> {
-    match m.id {
-        "milmmt-46-1b" => Some("low"),
-        "milmmt-46-4b" => Some("moyen"),
-        "milmmt-46-12b" => Some("high"),
-        "salamandrata-7b" => Some("ukrainien"),
+    if !m.only_for.is_empty() {
+        return Some("ukrainien");
+    }
+    match m.tier {
+        1 => Some("low"),
+        2 => Some("moyen"),
+        3 => Some("high"),
         _ => None,
+    }
+}
+
+/// Rôle dans sa catégorie (0.18.0) : « rapide » ou « qualite ».
+pub fn speed_role(m: &Model) -> &'static str {
+    if m.fast {
+        "rapide"
+    } else {
+        "qualite"
     }
 }
 
@@ -188,10 +279,11 @@ pub fn by_id(id: &str) -> Option<&'static Model> {
     all().find(|m| m.id == id)
 }
 
-/// Couleur du modèle dans la fenêtre de l'application (jauge, liste ; 0.16.6) : pack low bleu,
-/// pack moyen jaune, SalamandraTA 7B violet, pack high rouge (gueules du médaillon, 0.17.9).
+/// Couleur du modèle dans la fenêtre de l'application (jauge, liste ; 0.16.6) : MiLMMT-46 1B bleu,
+/// 4B jaune, SalamandraTA 7B violet, 12B rouge (0.17.9) ; 0.18.0 : Gemma 4 E2B cyan, E4B orange,
+/// Index-Translate 9B rose.
 pub fn tint(m: &Model) -> &'static str {
-    const TINTS: [&str; 4] = ["bleu", "jaune", "violet", "rouge"];
+    const TINTS: [&str; 7] = ["bleu", "jaune", "violet", "rouge", "cyan", "orange", "rose"];
     all().position(|x| x.id == m.id).and_then(|i| TINTS.get(i).copied()).unwrap_or("bleu")
 }
 
@@ -368,6 +460,13 @@ pub fn reference_footprint(file: &str) -> Option<u64> {
         // tampons de calcul (0,37 Go au-delà du fichier) ; estimé, à mesurer.
         "MiLMMT-46-4B-v1.0-europe.IQ4_XS.gguf" => PACK_EUROPE_SIZE + (2_857_320_448 - 2_489_909_760),
         "salamandraTA_7B_v3_q4_k_m.gguf" => 4_618_977_280,
+        // 0.18.0 : Gemma 4, plongements par couche en mémoire vive ; contexte et tampons estimés
+        // (0,3 Go pour E2B, 0,45 Go pour E4B), à mesurer.
+        GEMMA4_E2B_FILE => GEMMA4_E2B_SIZE - GEMMA4_E2B_PLE + 300 * 1024 * 1024,
+        GEMMA4_E4B_FILE => GEMMA4_E4B_SIZE - GEMMA4_E4B_PLE + 450 * 1024 * 1024,
+        // Index-Translate 9B : attention linéaire sur la plupart des couches (cache léger) ; 0,6 Go
+        // au-delà du fichier, estimé.
+        INDEX_9B_FILE => INDEX_9B_SIZE + 600 * 1024 * 1024,
         _ => return None,
     })
 }
@@ -844,11 +943,12 @@ pub fn offer_with(
     let high = entries
         .iter()
         .filter(|e| e.model.id != LOW_PACK.id && e.eligible())
-        // Pack high (0.17.9) : le meilleur seulement s'il tient à l'aise sur la carte pendant le
-        // jeu ; sinon il resterait chargé au bord de la saturation et redescendrait sans cesse.
+        // Catégorie high (0.17.9 ; 0.18.0 : ses deux modèles) : le meilleur seulement si elle tient
+        // à l'aise sur la carte pendant le jeu et qu'elle est installée (elle se met sur demande,
+        // et sa vitesse ne se juge qu'en jeu) ; sinon elle resterait au bord de la saturation.
         .filter(|e| {
-            e.model.file != PACK_HIGH_FILE
-                || card.as_ref().is_some_and(|c| e.footprint + crate::gouverneur::headroom(c.dedicated) <= c.free_in_game)
+            e.model.tier < 3
+                || (e.installed && card.as_ref().is_some_and(|c| e.footprint + crate::gouverneur::headroom(c.dedicated) <= c.free_in_game))
         })
         .max_by_key(|e| (rank(e.model, reader), e.place == Some(Place::Gpu)))
         .map(|e| e.model.id);
@@ -1342,7 +1442,9 @@ pub fn notice(o: &Offer, dir: &Path, free_disk: Option<u64>, runtime_present: bo
     for (i, e) in o.entries.iter().enumerate() {
         let m = e.model;
         // Pack du modèle (0.17.9 : low, moyen, high), puis son rôle sur ce PC.
-        let pack = pack_tier(m).map_or(String::new(), |p| format!("pack {p} - "));
+        // 0.18.0 : catégorie et rôle (« pack medium rapide »).
+        let role = if m.only_for.is_empty() { if m.fast { " rapide" } else { " qualité" } } else { "" };
+        let pack = pack_tier(m).map_or(String::new(), |p| format!("pack {}{role} - ", if p == "moyen" { "medium" } else { p }));
         let tag = if m.id == LOW_PACK.id {
             format!("{pack}par défaut, repli")
         } else if o.high == Some(m.id) {
@@ -1360,7 +1462,7 @@ pub fn notice(o: &Offer, dir: &Path, free_disk: Option<u64>, runtime_present: bo
         s.push_str(&format!(
             "  {}. {} {} - {} - {}{}\n     {} ; licence {} ; mémoire vidéo {} ({}) ; {}\n     {}{}\n",
             i + 1,
-            stars(m.quality),
+            stars(m.tier),
             m.name,
             tag,
             state,
@@ -1511,15 +1613,21 @@ mod tests {
             ids(&o),
             vec![
                 ("milmmt-46-1b", Some(Place::Gpu)),
+                ("gemma-4-e2b", Some(Place::Gpu)),
                 ("milmmt-46-4b", Some(Place::Gpu)),
+                ("gemma-4-e4b", Some(Place::Gpu)),
                 ("salamandrata-7b", Some(Place::Gpu)),
+                ("index-translate-9b", Some(Place::Gpu)),
                 ("milmmt-46-12b", Some(Place::Gpu))
             ]
         );
         assert_eq!(o.high, Some("salamandrata-7b"));
         assert!(o.entries.windows(2).skip(1).all(|w| w[0].footprint <= w[1].footprint));
-        // Couleurs des modèles dans la fenêtre (0.16.6) : bleu, jaune, violet.
-        assert_eq!(o.entries.iter().map(|e| tint(e.model)).collect::<Vec<_>>(), ["bleu", "jaune", "violet", "rouge"]);
+        // Couleurs des modèles dans la fenêtre (0.16.6 ; 0.18.0 : sept modèles).
+        assert_eq!(
+            o.entries.iter().map(|e| tint(e.model)).collect::<Vec<_>>(),
+            ["bleu", "cyan", "jaune", "orange", "violet", "rose", "rouge"]
+        );
         // WoW mesuré à 5,6 Go : compté 7 Go (référence, raids compris) ; 16 - 1,3 - 7 = 7,7 Go libres.
         let c = o.card.as_ref().unwrap();
         assert!(!c.wow_measured && (c.others() as f64 / GIB as f64 - 1.3).abs() < 0.01);
@@ -1556,8 +1664,11 @@ mod tests {
             ids(&o),
             vec![
                 ("milmmt-46-1b", Some(Place::Gpu)),
+                ("gemma-4-e2b", Some(Place::Gpu)),
                 ("milmmt-46-4b", Some(Place::Gpu)),
+                ("gemma-4-e4b", Some(Place::Gpu)),
                 ("salamandrata-7b", Some(Place::Gpu)),
+                ("index-translate-9b", None),
                 ("milmmt-46-12b", None)
             ]
         );
@@ -1574,8 +1685,10 @@ mod tests {
         let o = offer_with(&h, &|_| false, &none, &Trials::new());
         assert!(o.entries[0].reason.contains("il en restera"), "{}", o.entries[0].reason);
         assert!(o.entries[1].reason.contains("il en restera"), "{}", o.entries[1].reason);
-        assert_eq!(o.entries[2].place, Some(Place::Gpu));
-        assert!(o.entries[2].reason.contains("quand WoW laisse la place"), "{}", o.entries[2].reason);
+        assert!(o.entry("milmmt-46-4b").unwrap().reason.contains("il en restera"));
+        let e7 = o.entry("salamandrata-7b").unwrap();
+        assert_eq!(e7.place, Some(Place::Gpu));
+        assert!(e7.reason.contains("quand WoW laisse la place"), "{}", e7.reason);
     }
 
     #[test]
@@ -1610,7 +1723,7 @@ mod tests {
         let o = offer_with(&h, &|_| false, &none, &t);
         let e = o.entry("salamandrata-7b").unwrap();
         assert!(!e.eligible() && e.reason.contains("a fait planter le jeu (pilote réinitialisé 3 fois)"), "{}", e.reason);
-        assert_eq!(o.high, Some("milmmt-46-4b"));
+        assert_eq!(o.high, Some("gemma-4-e4b"));
         // Le pack low plante sur la carte : il passe sur le processeur.
         t.insert(("milmmt-46-1b-v1.0-europe.q4_k_m.gguf".into(), Place::Gpu), crash.clone());
         t.insert(("milmmt-46-4b-v1.0-europe.iq4_xs.gguf".into(), Place::Gpu), crash.clone());
@@ -1624,7 +1737,16 @@ mod tests {
             Trial { verdict: Verdict::Heavy, when: 2, drop: Some(0.09), detail: "baisse 9 %".into() },
         );
         let o = offer_with(&h, &|_| false, &none, &t);
-        assert!(o.high.is_none() && o.notes.iter().any(|n| n.contains("Seul le pack low")));
+        assert!(!o.entry("milmmt-46-4b").unwrap().eligible());
+        // Gemma 4 trop lourds eux aussi (0.18.0) : seul le low reste.
+        let heavy = Trial { verdict: Verdict::Heavy, when: 2, drop: Some(0.09), detail: "baisse 9 %".into() };
+        for f in [GEMMA4_E2B_FILE, GEMMA4_E4B_FILE] {
+            for pl in [Place::Gpu, Place::Cpu] {
+                t.insert((f.to_lowercase(), pl), heavy.clone());
+            }
+        }
+        let o = offer_with(&h, &|_| false, &none, &t);
+        assert!(o.high.is_none() && o.notes.iter().any(|n| n.contains("Seul le pack low")), "{:?} {:?}", o.high, o.notes);
         // Lecture du fichier : la dernière ligne l'emporte.
         let text = "x.gguf\tgpu\tplantage\t10\t0.2\tpilote\nx.gguf\tgpu\tok\t20\t0.01\t\nbad\tline\n";
         let t = parse_trials(text);
@@ -1709,6 +1831,8 @@ mod tests {
             langs: Langs::Low,
             license: "test",
             quality: 1,
+            tier: 1,
+            fast: true,
             cpu_ok: true,
             only_for: &[],
         };
@@ -1769,11 +1893,15 @@ mod tests {
         let h = pc(16 * GIB, Some(69 * GIB / 10), Some(56 * GIB / 10), 40 * GIB, true);
         let o = offer_with(&h, &|m| installed_in(&dir, m), &none, &Trials::new());
         let n = notice(&o, &dir, Some(500 * GIB), false, None);
-        assert!(n.contains("★☆☆ MiLMMT-46 1B - pack low - par défaut, repli - à télécharger, 0,66 Go - ACTIF"), "{n}");
+        assert!(n.contains("★☆☆ MiLMMT-46 1B - pack low rapide - par défaut, repli - à télécharger, 0,66 Go - ACTIF"), "{n}");
         // Lecteur inconnu (0.17.1) : SalamandraTA 7B, pack ukrainien, n'est pas proposé.
-        assert!(n.contains("★★☆ MiLMMT-46 4B - pack moyen - le meilleur pour ce PC - à télécharger, 1,84 Go"), "{n}");
-        // Pack high (0.17.9) : 6,9 Go sur 7,7 Go libres, trop juste pour être le meilleur ; sur demande.
-        assert!(n.contains("★★★ MiLMMT-46 12B - pack high - sur demande - à télécharger, 6,10 Go"), "{n}");
+        // 0.18.0 : deux modèles par catégorie, un rapide et un de qualité ; le meilleur ici est
+        // Gemma 4 E4B ; la catégorie high se met sur demande.
+        assert!(n.contains("★☆☆ Gemma 4 E2B - pack low qualité - sur demande - à télécharger, 2,65 Go"), "{n}");
+        assert!(n.contains("★★☆ MiLMMT-46 4B - pack medium rapide - sur demande - à télécharger, 1,84 Go"), "{n}");
+        assert!(n.contains("★★☆ Gemma 4 E4B - pack medium qualité - le meilleur pour ce PC - à télécharger, 4,28 Go"), "{n}");
+        assert!(n.contains("★★★ Index-Translate 9B - pack high rapide - sur demande - à télécharger, 4,99 Go"), "{n}");
+        assert!(n.contains("★★★ MiLMMT-46 12B - pack high qualité - sur demande - à télécharger, 6,10 Go"), "{n}");
         assert!(n.contains("★★☆ SalamandraTA 7B v3 - pack ukrainien - sur demande - non proposé"), "{n}");
         assert!(n.contains("pour une autre langue") && n.contains("lisent l'ukrainien"), "{n}");
         // Pack low (0,66 Go) + moteur Vulkan (0,03 Go).
@@ -1783,7 +1911,7 @@ mod tests {
         f.set_len(LOW_PACK.size).unwrap();
         let o = offer_with(&h, &|m| installed_in(&dir, m), &none, &Trials::new());
         let n = notice(&o, &dir, Some(500 * GIB), true, Some("milmmt-46-4b"));
-        assert!(n.contains("déjà présents") && n.contains("MiLMMT-46 1B - pack low - par défaut, repli - installé - ACTIF"), "{n}");
+        assert!(n.contains("déjà présents") && n.contains("MiLMMT-46 1B - pack low rapide - par défaut, repli - installé - ACTIF"), "{n}");
         assert!(n.contains("Repli sur le pack low : MiLMMT-46 4B n'est pas installé"), "{n}");
         std::fs::remove_dir_all(dir).ok();
     }
@@ -1826,7 +1954,7 @@ mod tests {
     #[test]
     fn reader_gets_the_pack_of_its_language() {
         // 0.17.1 : lecteur français, PC de référence : SalamandraTA 7B (pack ukrainien) montré mais
-        // pas proposé ; MiLMMT-46 4B est le meilleur.
+        // pas proposé ; 0.18.0 : Gemma 4 E4B est le meilleur.
         TEST_READER.with(|c| c.set(Some("fr")));
         let h = pc(16 * GIB, Some(69 * GIB / 10), Some(56 * GIB / 10), 40 * GIB, true);
         let o = offer_with(&h, &|_| false, &none, &Trials::new());
@@ -1834,12 +1962,15 @@ mod tests {
             ids(&o),
             vec![
                 ("milmmt-46-1b", Some(Place::Gpu)),
+                ("gemma-4-e2b", Some(Place::Gpu)),
                 ("milmmt-46-4b", Some(Place::Gpu)),
+                ("gemma-4-e4b", Some(Place::Gpu)),
                 ("salamandrata-7b", None),
+                ("index-translate-9b", Some(Place::Gpu)),
                 ("milmmt-46-12b", Some(Place::Gpu))
             ]
         );
-        assert_eq!(o.high, Some("milmmt-46-4b"));
+        assert_eq!(o.high, Some("gemma-4-e4b"));
         assert!(o.entry("salamandrata-7b").unwrap().reason.contains("lisent l'ukrainien"), "{}", o.entry("salamandrata-7b").unwrap().reason);
         // Lecteur ukrainien : SalamandraTA d'abord (même qualité, pack de sa langue).
         TEST_READER.with(|c| c.set(Some("uk")));

@@ -62,6 +62,8 @@ enum Pending {
     /// Texte du joueur : brouillon pendant la frappe, ou envoi (Maj+Entrée). `sends` : envois qui
     /// attendent cette traduction ; `key` : cible, canal, destinataire et texte.
     Own { key: String, text: String, src: &'static str, tgt: &'static str, sends: Vec<u16> },
+    /// Ligne protégée lue à l'écran (0.18.0) : son empreinte et sa langue.
+    Ocr { sig: u64, src: &'static str },
 }
 
 /// Envoi traduit en cours (Maj+Entrée).
@@ -131,6 +133,9 @@ pub struct Tr {
     pub stats: TrStats,
     /// Traduire aussi les messages du joueur (0.11 : oui par défaut).
     pub own_too: bool,
+    /// Passages des lignes du jeu déjà examinés (0.18.0) : une ligne redécrite n'est pas
+    /// redemandée.
+    game_asked: VecDeque<String>,
     /// Durées des dernières traductions de messages reçus (secondes), avec le modèle actif.
     lat: VecDeque<f64>,
     /// Modèle actif pour lequel `lat` est mesuré (0.16.6 : remis à zéro au changement de modèle)
@@ -288,6 +293,7 @@ impl Tr {
             prior: None,
             lat_count: 0,
             own_too: true,
+            game_asked: VecDeque::new(),
             clicked: None,
         }
     }
@@ -421,6 +427,8 @@ fn resolve_cites(text: &str, bodies: &HashMap<u16, (String, Instant)>) -> Option
 pub struct Live {
     /// Numéro du jeu traduit (0.15 : plusieurs fenêtres de WoW à la fois ; 0 pour un seul).
     pub game: usize,
+    /// Lecture à l'écran des lignes protégées en combat (0.18.0).
+    pub ocr: crate::ocr::Reader,
     /// Contexte du joueur (addon 0.13.3) : 1 combat, 2 instance, 4 raid, 8 absent, 16 chat
     /// verrouillé.
     pub ctx: u8,
@@ -464,6 +472,8 @@ pub struct Live {
     occluded_said: Option<Instant>,
     /// Dernier signe de vie de l'addon (chat miroir actif) ; `None` : addon sans signe de vie.
     pub last_alive: Option<Instant>,
+    /// Images par seconde du jeu (addon 0.18.0, trame de vie ; 0 : inconnues) : cadence du dessin.
+    pub game_fps: u8,
     /// Langue choisie par un clic droit sur un pseudo (0.17.0), à annoncer sur le jeu.
     lang_toast: Option<&'static str>,
     /// Notifications pour le jeu (titre, détail) : changement de modèle (0.16.6).
@@ -522,6 +532,7 @@ impl Live {
             occluded: false,
             occluded_said: None,
             last_alive: None,
+            game_fps: 0,
             lang_toast: None,
             notices: Vec::new(),
             readies: 0,
@@ -529,6 +540,7 @@ impl Live {
             gfx: 0,
             digest: Vec::new(),
             digest_at: None,
+            ocr: crate::ocr::Reader::new(),
             proposal: None,
             proposal_shown: false,
             proposal_answered: false,
@@ -908,6 +920,9 @@ impl Live {
                     }
                     // Réglages graphiques de WoW (addon 0.14.2) : numéro changé à chaque réglage
                     // modifié ; le moteur réévalue la place du modèle dans la mémoire vidéo.
+                    if let Some(&v) = f.payload.get(4) {
+                        self.game_fps = v;
+                    }
                     if let Some(&g) = f.payload.get(2) {
                         if g != self.gfx && g != 0 {
                             crate::say!("[contexte] réglages graphiques de WoW modifiés");
@@ -1009,12 +1024,21 @@ impl Live {
                 } else {
                     text
                 };
+                let mut game_seg = None;
                 if let Some(m) = self.mirror.as_mut() {
-                    // Lignes du jeu (bit de poids fort, addon 0.14.5) : redessinées sans traduction,
-                    // pas recopiées au journal.
-                    if m.on_line(id, &text) && a.chan & 0x80 == 0 {
-                        crate::say!("[miroir {}] {}", a.chan, mirror::plain(&mirror::parse_line_body(&text).text));
+                    // Lignes du jeu (bit de poids fort, addon 0.14.5) : pas recopiées au journal ;
+                    // 0.18.0 : traduites elles aussi si elles sont dans une autre langue que celle
+                    // du client (message d'un addon, par exemple).
+                    if m.on_line(id, &text) {
+                        if a.chan & 0x80 == 0 {
+                            crate::say!("[miroir {}] {}", a.chan, mirror::plain(&mirror::parse_line_body(&text).text));
+                        } else {
+                            game_seg = mirror::text_segment(&mirror::parse_line_body(&text).text);
+                        }
                     }
+                }
+                if let Some(seg) = game_seg {
+                    self.on_game_line(seg, now);
                 }
             } else {
                 let (sender, msg) = text.split_once('\u{1F}').unwrap_or(("?", &text));
@@ -1330,6 +1354,73 @@ impl Live {
         self.on_received(chan, sender, msg, now, true);
     }
 
+    /// Lignes protégées à lire à l'écran (0.18.0) : traduction active et chat traduit affiché.
+    pub fn ocr_slots(&self) -> Vec<(u8, usize, i32, i32, i32, i32)> {
+        match (&self.tr, &self.mirror) {
+            (Some(_), Some(m)) => m.secret_slots(),
+            _ => Vec::new(),
+        }
+    }
+
+    /// Lecture revenue de la reconnaissance (0.18.0) : traduite comme un message reçu si elle est
+    /// dans une autre langue que celle du client.
+    pub fn ocr_read(&mut self, sig: u64, text: Option<String>, now: Instant) {
+        let Some(tr) = self.tr.as_mut() else { return };
+        let client = tr.client;
+        let foreign = |m: &str| match crate::lang::detect_for(m, client) {
+            Detected::Lang(l, c) if l != client && c >= GAME_LINE_SURE => Some(l),
+            _ => None,
+        };
+        if let Some((message, l)) = self.ocr.read(sig, text, &foreign, now) {
+            tr.follow_model();
+            let job = tr.engine.submit(Ask { text: message, src: l, tgt: client, priority: Priority::Received, group: None, game: 0 });
+            tr.pending.insert(job, Pending::Ocr { sig, src: l });
+            self.ocr.asked(sig);
+        }
+    }
+
+    /// Plaques des lignes lues à l'écran, d'après leurs dernières captures (0.18.0).
+    pub fn ocr_refresh(&mut self, slots: &[(u8, usize, i32, i32, i32, i32)]) {
+        let alive: std::collections::HashSet<(u8, usize)> = slots.iter().map(|s| (s.0, s.1)).collect();
+        self.ocr.retain_places(&|f, li| alive.contains(&(f, li)));
+        let Some(m) = self.mirror.as_mut() else { return };
+        let mut frames: HashMap<u8, HashMap<usize, mirror::LineText>> = HashMap::new();
+        for &(f, li, ..) in slots {
+            let e = frames.entry(f).or_default();
+            if let Some((text, color)) = self.ocr.overlay(f, li) {
+                e.insert(li, mirror::LineText { color, text });
+            }
+        }
+        for (f, map) in frames {
+            m.set_ocr(f, map);
+        }
+    }
+
+    /// Passage d'une ligne du jeu (0.18.0) : tout ce qui s'affiche dans le chat est traduit dans
+    /// la langue du client, avec l'acronyme de sa langue d'origine (« [EN] ... »). Seulement s'il
+    /// est nettement dans une autre langue (les lignes du jeu sont d'ordinaire dans la langue du
+    /// client).
+    fn on_game_line(&mut self, seg: String, now: Instant) {
+        let Some(tr) = self.tr.as_mut() else { return };
+        if tr.game_asked.iter().any(|s| *s == seg) {
+            return;
+        }
+        tr.game_asked.push_front(seg.clone());
+        tr.game_asked.truncate(300);
+        let client = tr.client;
+        let Detected::Lang(l, conf) = crate::lang::detect_for(&seg, client) else { return };
+        if l == client || conf < GAME_LINE_SURE {
+            return;
+        }
+        tr.follow_model();
+        let until = now + tr.budget();
+        if let Some(m) = self.mirror.as_mut() {
+            m.hold(&seg, "", until);
+        }
+        let job = tr.engine.submit(Ask { text: seg.clone(), src: l, tgt: client, priority: Priority::Received, group: None, game: 0 });
+        tr.pending.insert(job, Pending::Received { body: seg, sender: String::new(), src: l, late: false });
+    }
+
     /// Message d'un joueur (ou du joueur lui-même, `own`) : langue, puis traduction s'il n'est pas
     /// dans la langue du client.
     fn on_received(&mut self, chan: u8, sender: &str, msg: &str, now: Instant, own: bool) {
@@ -1377,7 +1468,13 @@ impl Live {
                 let job = tr.engine.submit(Ask { text: msg.to_string(), src: l, tgt: client, priority: Priority::Received, group: None, game: 0 });
                 tr.pending.insert(job, Pending::Received { body: msg.to_string(), sender: sender.to_string(), src: l, late });
             }
-            (Some(l), _) => {
+            (Some(l), m) => {
+                // Message protégé devenu lisible (bilan de fin de combat, 0.18.0) : déjà lu à
+                // l'écran et traduit, cette traduction s'affiche tout de suite ; celle du vrai
+                // texte la remplace à son arrivée.
+                if let (Some(shown), Some(m)) = (self.ocr.translation_for(msg), m) {
+                    m.set_translation(msg, sender, &shown, now);
+                }
                 let job = tr.engine.submit(Ask { text: msg.to_string(), src: l, tgt: client, priority: Priority::Received, group: None, game: 0 });
                 tr.pending.insert(job, Pending::Received { body: msg.to_string(), sender: sender.to_string(), src: l, late });
             }
@@ -1400,6 +1497,9 @@ impl Live {
                     if let Some(label) = s.strip_prefix("prêt : ") {
                         self.readies += 1;
                         set_active_model(label);
+                    } else if let Some(label) = s.strip_prefix("prêt (bascule automatique) : ") {
+                        // Bascule selon la charge ou la langue (0.18.0) : modèle actif à jour, sans avis.
+                        set_active_model(label);
                     }
                     if let Some(n) = model_notice(&s, self.readies) {
                         self.notices.push(n);
@@ -1409,6 +1509,13 @@ impl Live {
                     crate::say!("[proposition] {} {} : panneau sur le jeu hors combat", p.model.name, p.place.label());
                     self.proposal = Some(p);
                     self.proposal_shown = false;
+                }
+                Event::Deferred { id } => {
+                    // Différé (0.18.0) : la ligne s'affiche telle quelle ; la traduction viendra la
+                    // remplacer (la demande reste en cours).
+                    if let (Some(Pending::Received { body, .. }), Some(m)) = (tr.pending.get(&id), self.mirror.as_mut()) {
+                        m.settle(body, now);
+                    }
                 }
                 Event::Done { id, result, secs, cached } => match (tr.pending.remove(&id), result) {
                     (Some(Pending::Received { body, sender, src, late }), Ok(t)) => {
@@ -1475,6 +1582,16 @@ impl Live {
                         } else {
                             crate::say!("     traduction impossible ({e}) : le texte d'origine revient dans la boîte");
                             failed.extend(sends);
+                        }
+                    }
+                    (Some(Pending::Ocr { sig, src }), r) => {
+                        // Ligne lue à l'écran (0.18.0) : plaque posée à la prochaine lecture.
+                        match r {
+                            Ok(t) => {
+                                crate::say!("[écran {} → {}] {t}", src.to_uppercase(), tr.client.to_uppercase());
+                                self.ocr.done(sig, Some(format!("[{}] {t}", src.to_uppercase())));
+                            }
+                            Err(_) => self.ocr.done(sig, None),
                         }
                     }
                     (None, _) => {}
@@ -1631,6 +1748,10 @@ pub fn model_notice(s: &str, readies: usize) -> Option<(String, String)> {
     None
 }
 
+/// Confiance de la langue d'une ligne du jeu pour la traduire (0.18.0) : plus exigeante que pour
+/// un message de joueur (une ligne du jeu est presque toujours dans la langue du client).
+const GAME_LINE_SURE: f32 = 0.5;
+
 /// Sans signe de vie de l'addon pendant ce temps, le miroir est caché.
 #[cfg_attr(not(windows), allow(dead_code))]
 pub const ALIVE_TIMEOUT: Duration = Duration::from_millis(1200);
@@ -1699,6 +1820,9 @@ mod tests {
         assert!(n.1.contains("TranslateGemma 4B sur la carte graphique") && !n.1.contains("étape"), "{n:?}");
         assert!(model_notice("place revenue dans la mémoire vidéo (3,1 Go libres) : A -> B (étape 1 sur 5 de la chaîne de repli)", 1).unwrap().1.contains("passage à B"));
         assert!(model_notice("prêt : SalamandraTA 7B v3 sur la carte graphique (étape 1 sur 5 de la chaîne de repli)", 1).is_none(), "premier modèle de la session annoncé");
+        // 0.18.0 : bascules selon la charge et la langue, transparentes pour le joueur.
+        assert!(model_notice("prêt (bascule automatique) : MiLMMT-46 1B sur la carte graphique (étape 3 sur 4 de la chaîne de repli)", 5).is_none());
+        assert!(model_notice("[charge] 12 message(s) en attente (1.5 par seconde) : A (étape 1 sur 4 de la chaîne de repli) -> B (étape 3 sur 4 de la chaîne de repli)", 5).is_none());
         assert!(model_notice("prêt : EuroLLM 1.7B sur la carte graphique (étape 3 sur 5)", 2).unwrap().1.contains("EuroLLM 1.7B"));
         assert!(model_notice("9 phrases déjà traduites en mémoire", 1).is_none());
     }
@@ -1910,6 +2034,25 @@ mod tests {
         l.on_fragment(FRAME_MLINE, &frag(10, 1, "FFFFFF\u{1F}[Bob]: \u{1D}0B0B\u{1D}"), now);
         assert!(l.mirror.as_ref().unwrap().raw_line(10).is_none());
         assert_eq!(l.cites_lost, 1);
+    }
+
+    #[test]
+    fn foreign_game_lines_are_translated_too() {
+        // 0.18.0 : tout ce qui s'affiche dans le chat est dans la langue du client. Message d'un
+        // addon en anglais sur un client français : traduit, avec l'acronyme ; une ligne du jeu en
+        // français ne l'est pas, et une ligne redécrite n'est pas redemandée.
+        let (mut l, log) = live("fr");
+        let line = "FFFFFF\u{1F}|cff33ff99DBM|r: Pull in ten seconds, everyone get ready now";
+        l.on_fragment(FRAME_MLINE, &frag(50, 0x80, line), Instant::now());
+        l.poll_translations();
+        assert_eq!(log.borrow().len(), 1);
+        assert_eq!(log.borrow()[0].1, "en");
+        let shown = l.mirror.as_ref().unwrap().shown(50).unwrap();
+        assert!(shown.contains("[EN] <fr> Pull in ten seconds"), "{shown}");
+        l.on_fragment(FRAME_MLINE, &frag(51, 0x80, "FFFFFF\u{1F}Vous recevez le butin : quelques pièces d'argent"), Instant::now());
+        l.on_fragment(FRAME_MLINE, &frag(52, 0x80, line), Instant::now());
+        l.poll_translations();
+        assert_eq!(log.borrow().len(), 1, "{:?}", log.borrow());
     }
 
     #[test]

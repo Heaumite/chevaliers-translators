@@ -570,13 +570,14 @@ def mock(root, binary):
     print("Menu Trad :", titles, len(radios), "langues")
     assert titles[0] == "Langue du message envoyé", titles
     # 0.14.6 : régions en haut (Europe du Nord d'abord), langues courantes et mode automatique en bas.
-    assert radios[:4] == ["Suédois", "Norvégien", "Danois", "Finnois"], radios
-    assert radios[-7:] == ["Automatique", "Français", "Anglais", "Allemand", "Espagnol", "Italien", "Russe"], radios
-    assert len(radios) == 24 and "Grec" in radios, radios
+    # 0.18.0 : acronyme après le nom de chaque langue.
+    assert radios[:4] == ["Suédois [SV]", "Norvégien [NO]", "Danois [DA]", "Finnois [FI]"], radios
+    assert radios[-7:] == ["Automatique", "Français [FR]", "Anglais [EN]", "Allemand [DE]", "Espagnol [ES]", "Italien [IT]", "Russe [RU]"], radios
+    assert len(radios) == 24 and "Grec [EL]" in radios, radios
     assert titles[1] == "Europe du Nord" and titles[-1] == "Saisie : langue détectée automatiquement" and not subs, "sous-menus : un clic de trop"
     auto = [e for e in menu.values() if e.radio == "Automatique"][0]
     assert auto.sel() is True, "Automatique sélectionné par défaut"
-    [e for e in menu.values() if e.radio == "Allemand"][0].set()
+    [e for e in menu.values() if e.radio == "Allemand [DE]"][0].set()
     assert tb.text == "Trad:DE", tb.text
     tb.scripts["OnClick"](tb, "RightButton")
     g.MenuUtil = None
@@ -1331,7 +1332,7 @@ def mock(root, binary):
     gf = g.ChevaliersTranslatorsGuide
     assert gf is not None and gf.shown, "guide non affiché"
     assert "toutes les versions de World of Warcraft" in gf.about.text, "texte du guide"
-    assert gf.music.url == "https://www.youtube.com/watch?v=KzwXwlVVSvE" and gf.music.text == gf.music.url, "lien du guide d'installation de l'addon"
+    assert gf.music.url == "https://www.youtube.com/watch?v=yvU-hxWE3VA" and gf.music.text == gf.music.url, "lien de la musique"
     assert gf.repo.url == "https://github.com/Heaumite/chevaliers-translators", "lien du dépôt"
     assert gf.warnings == 1, "addon incompatible absent du guide"
     assert g.ChevaliersTranslatorsDB.guideSeen == 4

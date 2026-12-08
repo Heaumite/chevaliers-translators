@@ -256,6 +256,14 @@ langue établie après 3 messages concordants, gardée sur disque ; remontée du
 place libre (attente après saturation 1 à 10 min) ; plusieurs WoW : messages de la fenêtre active
 d'abord, fenêtres de fond un message par vague et capture ralentie.
 
+**0.18.0 (08/12)** : bulles affichées d'un coup (45 s fixes, 15 s d'effacement), dessin au
+rythme des images par seconde du jeu, trois catégories à deux modèles (rapide / qualité : MiLMMT-46
+1B et Gemma 4 E2B, MiLMMT-46 4B et Gemma 4 E4B, Index-Translate-9B et MiLMMT-46 12B), bascule
+dégressive selon le lot de messages avec un modèle de secours chargé à côté (sans avis), messages
+les plus récents d'abord, lignes du jeu en langue étrangère traduites, messages protégés en combat
+lus à l'écran (reconnaissance de texte de Windows) puis corrigés à la levée de la protection,
+acronymes dans le menu des langues.
+
 **0.17.9 (06/12)** : paliers MiLMMT-46 : pack low 1B, pack moyen 4B, pack high 12B (6,5 Go,
 depuis Hugging Face ; téléchargé seulement s'il sert, temps estimés à mesurer par
 `/chevaliers essai 12b`).

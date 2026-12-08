@@ -18,6 +18,11 @@
 //! bas, les plus récentes au-dessus ; quand une bulle s'en va, celles du dessus redescendent en
 //! glissant. Nouveau dessin : plaque sombre en dégradé, ombre douce, liseré fin, barre d'accent
 //! aux couleurs de la classe, acronyme de la langue en couleur d'accent.
+//!
+//! 0.18.0 : plus de fondu entrant. Une bulle attend sa traduction (au plus le budget d'attente du
+//! chat) puis s'affiche d'un coup, pleine, reste fixe 45 s et s'efface en 15 s. Place stabilisée :
+//! vitesse lissée, petits tremblements ignorés (un pixel), plus d'image changée en route quand la
+//! traduction arrive après l'original.
 
 use std::time::{Duration, Instant};
 
@@ -29,13 +34,16 @@ pub const FIRST_FRAME: u8 = 200;
 pub const MAX_BUBBLES: usize = 8;
 /// Bulle sans nouvelles de l'addon depuis ce temps : retirée (il renvoie toutes les 2 s).
 const STALE: Duration = Duration::from_millis(3500);
-/// Vie d'une bulle (0.17.0) : 60 s après son apparition (l'addon la garde après celle du jeu),
-/// apparue en fondu pendant ses 10 premières secondes, effacée pendant ses 10 dernières.
+/// Vie d'une bulle (0.18.0) : 60 s après son affichage (l'addon la garde après celle du jeu) :
+/// pleine pendant HOLD secondes, puis effacée pendant les FADE_OUT dernières.
 pub const LIFE: Duration = Duration::from_secs(60);
-pub const FADE_IN: f32 = 10.0;
-pub const FADE_OUT: f32 = 10.0;
-/// Paliers de transparence du fondu (une image redessinée par palier).
-const FADE_STEPS: f32 = 24.0;
+pub const HOLD: f32 = 45.0;
+pub const FADE_OUT: f32 = 15.0;
+/// Paliers de transparence du fondu : toute la finesse de l'alpha (une image par palier, soit
+/// environ 17 par seconde pendant l'effacement, à la cadence de l'écran).
+pub const FADE_STEPS: f32 = 255.0;
+/// Vitesse en dessous de laquelle la bulle est tenue immobile (pixels par seconde).
+const STILL: f32 = 12.0;
 /// Glissement des bulles empilées vers leur place (part de l'écart comblée par seconde).
 const SLIDE: f32 = 9.0;
 /// Avance donnée à la place prédite (retard de la capture et de l'affichage).
@@ -145,8 +153,11 @@ struct State {
     seen: Seen,
     body: String,
     at: Instant,
-    /// Apparition : la bulle s'efface en fin de vie (LIFE).
+    /// Premier relevé de l'addon (ordre d'empilement).
     born: Instant,
+    /// Affichage (0.18.0) : la bulle vit LIFE à partir de là ; `None` tant qu'elle attend sa
+    /// traduction.
+    shown: Option<Instant>,
     /// Vitesse mesurée (pixels par seconde).
     vel: (f32, f32),
     slot: u8,
@@ -159,15 +170,15 @@ struct State {
     lift: f32,
 }
 
-/// Opacité d'une bulle selon son âge (0.17.0) : apparition en fondu pendant FADE_IN secondes
-/// (lisible tôt : la montée ralentit vers la fin), pleine, puis effacée pendant les FADE_OUT
-/// dernières secondes.
+/// Opacité d'une bulle selon son âge depuis son affichage (0.18.0) : pleine tout de suite et
+/// pendant HOLD secondes, puis effacée régulièrement pendant les FADE_OUT dernières.
 pub fn fade_level(age: Duration) -> u8 {
     let a = age.as_secs_f32();
-    let t_in = (a / FADE_IN).clamp(0.0, 1.0);
-    let fade_in = 1.0 - (1.0 - t_in) * (1.0 - t_in);
-    let fade_out = ((LIFE.as_secs_f32() - a) / FADE_OUT).clamp(0.0, 1.0);
-    (fade_in.min(fade_out) * FADE_STEPS).ceil() as u8
+    if a < HOLD {
+        return FADE_STEPS as u8;
+    }
+    let left = ((LIFE.as_secs_f32() - a) / FADE_OUT).clamp(0.0, 1.0);
+    (left * FADE_STEPS).ceil() as u8
 }
 
 /// Hauteurs de remontée des bulles empilées (0.17.0). `rects` : (gauche, bas, largeur, hauteur)
@@ -225,11 +236,15 @@ impl Bubbles {
                 Some(i) => {
                     let mut o = self.states.remove(i);
                     let dt = now.saturating_duration_since(o.at).as_secs_f32();
-                    o.vel = if dt > 0.02 && dt < 0.5 {
+                    // Vitesse lissée (0.18.0) : un relevé bruité ne fait plus sauter la bulle ;
+                    // presque immobile, elle est tenue immobile.
+                    let raw = if dt > 0.02 && dt < 0.5 {
                         ((s.left - o.seen.left) as f32 / dt, (s.bottom - o.seen.bottom) as f32 / dt)
                     } else {
                         (0.0, 0.0)
                     };
+                    let v = (o.vel.0 * 0.5 + raw.0 * 0.5, o.vel.1 * 0.5 + raw.1 * 0.5);
+                    o.vel = if v.0.hypot(v.1) < STILL { (0.0, 0.0) } else { v };
                     // Taille du texte d'origine changée (bulle recomposée) : image refaite.
                     if (o.seen.width, o.seen.height, o.seen.color, (o.seen.px * 10.0) as i32, o.seen.style)
                         != (s.width, s.height, s.color, (s.px * 10.0) as i32, s.style)
@@ -241,7 +256,7 @@ impl Bubbles {
                     o.at = now;
                     next.push(o);
                 }
-                None => next.push(State { seen: s, body, at: now, born: now, vel: (0.0, 0.0), slot: u8::MAX, drawn: None, posted: None, lift: 0.0 }),
+                None => next.push(State { seen: s, body, at: now, born: now, shown: None, vel: (0.0, 0.0), slot: u8::MAX, drawn: None, posted: None, lift: 0.0 }),
             }
         }
         // Bulles disparues : leurs fenêtres sont cachées.
@@ -290,12 +305,26 @@ impl Bubbles {
         !self.states.is_empty()
     }
 
-    /// Fenêtres à poser, déplacer ou cacher. `translation` donne le texte traduit d'un message
-    /// (« [DE] ... ») ; `occ` : rectangles où rien n'est dessiné (pixels depuis le bas à gauche).
+    /// Fenêtres à poser, déplacer ou cacher (sans attente de traduction).
     pub fn tick(
         &mut self,
         book: &mut FontBook,
         translation: &dyn Fn(&str) -> Option<String>,
+        occ: &[(i32, i32, i32, i32)],
+        now: Instant,
+    ) -> Vec<Update> {
+        self.tick_with(book, translation, &|_| false, occ, now)
+    }
+
+    /// Fenêtres à poser, déplacer ou cacher. `translation` donne le texte traduit d'un message
+    /// (« [DE] ... ») ; `waiting` : sa traduction est attendue (la bulle n'est pas encore
+    /// affichée, 0.18.0) ; `occ` : rectangles où rien n'est dessiné (pixels depuis le bas à
+    /// gauche).
+    pub fn tick_with(
+        &mut self,
+        book: &mut FontBook,
+        translation: &dyn Fn(&str) -> Option<String>,
+        waiting: &dyn Fn(&str) -> bool,
         occ: &[(i32, i32, i32, i32)],
         now: Instant,
     ) -> Vec<Update> {
@@ -306,8 +335,14 @@ impl Bubbles {
             .collect();
         let font = self.font.clone();
         let expired = &mut self.expired;
+        // Affichage (0.18.0) : dès que la traduction est là, ou que rien n'est à traduire.
+        for s in &mut self.states {
+            if s.shown.is_none() && !waiting(&s.body) {
+                s.shown = Some(now);
+            }
+        }
         self.states.retain(|s| {
-            let alive = now.saturating_duration_since(s.born) < LIFE;
+            let alive = s.shown.is_none_or(|t| now.saturating_duration_since(t) < LIFE);
             if !alive {
                 expired.push((s.seen.id, now));
             }
@@ -321,7 +356,7 @@ impl Bubbles {
         self.last_tick = Some(now);
         // Place naturelle de chaque bulle (prédite), puis empilement : la plus ancienne en bas.
         let mut natural: Vec<(i32, i32, String)> = Vec::with_capacity(self.states.len());
-        for s in &mut self.states {
+        for s in self.states.iter_mut() {
             // Pas (encore) de traduction, ou rien à traduire : la bulle porte le texte d'origine
             // (celle de Blizzard est effacée par l'addon).
             let text = translation(&s.body).unwrap_or_else(|| s.body.clone());
@@ -330,11 +365,19 @@ impl Bubbles {
             }
             let d = s.drawn.as_ref().unwrap();
             let t = (now.saturating_duration_since(s.at).as_secs_f32() + LEAD).min(HORIZON);
-            let left = s.seen.left + d.dx + (s.vel.0 * t).round() as i32;
-            let bottom = s.seen.bottom + d.dy + (s.vel.1 * t).round() as i32;
+            let mut left = s.seen.left + d.dx + (s.vel.0 * t).round() as i32;
+            let mut bottom = s.seen.bottom + d.dy + (s.vel.1 * t).round() as i32;
+            // Tremblement d'un pixel (arrondis de l'addon et de la prédiction) : place gardée.
+            if let Some((pl, pb, _, _)) = &s.posted {
+                if (left - pl).abs() <= 1 && (bottom - (pb - s.lift.round() as i32)).abs() <= 1 {
+                    left = *pl;
+                    bottom = pb - s.lift.round() as i32;
+                }
+            }
             natural.push((left, bottom, text));
         }
-        let mut order: Vec<usize> = (0..self.states.len()).collect();
+        // Bulles qui attendent leur traduction : ni dessinées ni comptées dans l'empilement.
+        let mut order: Vec<usize> = (0..self.states.len()).filter(|&i| self.states[i].shown.is_some()).collect();
         order.sort_by_key(|&i| self.states[i].born);
         // Rectangle de chaque bulle sans son ombre (gauche, bas, largeur, hauteur).
         let rects: Vec<(i32, i32, i32, i32)> = order
@@ -360,12 +403,13 @@ impl Bubbles {
             }
         }
         for (i, s) in self.states.iter_mut().enumerate() {
+            let Some(shown) = s.shown else { continue };
             let frame = FIRST_FRAME + s.slot;
             let d = s.drawn.as_ref().unwrap();
             let (left, bottom0, ref text) = natural[i];
             let text = text.clone();
             let bottom = bottom0 + s.lift.round() as i32;
-            let level = fade_level(now.saturating_duration_since(s.born));
+            let level = fade_level(now.saturating_duration_since(shown));
             let key = (left, bottom, text.clone(), level);
             if s.posted.as_ref() == Some(&key) {
                 continue;
@@ -705,13 +749,11 @@ mod tests {
     }
 
     #[test]
-    fn bubbles_live_sixty_seconds_with_fades() {
-        // 0.17.0 : apparition en fondu sur 10 s, pleine, effacement sur les 10 dernières.
-        assert_eq!(fade_level(Duration::ZERO), 0);
-        assert!(fade_level(Duration::from_secs(2)) >= 8, "à peine lisible à 2 s : {}", fade_level(Duration::from_secs(2)));
-        assert_eq!(fade_level(Duration::from_secs(10)), 24);
-        assert_eq!(fade_level(Duration::from_secs(49)), 24);
-        assert_eq!(fade_level(Duration::from_secs(55)), 12);
+    fn bubbles_show_at_once_hold_45_seconds_and_fade_for_15() {
+        // 0.18.0 : pleine dès l'affichage, fixe 45 s, effacée sur les 15 dernières.
+        assert_eq!(fade_level(Duration::ZERO), 255);
+        assert_eq!(fade_level(Duration::from_secs(44)), 255);
+        assert!((126..=129).contains(&fade_level(Duration::from_millis(52_500))), "{}", fade_level(Duration::from_millis(52_500)));
         assert_eq!(fade_level(LIFE), 0);
         let mut book = FontBook::new();
         for (name, data) in crate::fonts::fallback_fonts() {
@@ -721,26 +763,59 @@ mod tests {
         let t0 = Instant::now();
         let tr = |_: &str| Some("[DE] Bonsoir".to_string());
         let alpha_max = |u: &Update| u.canvas.as_ref().map_or(0, |c| c.px.iter().map(|p| p >> 24).max().unwrap_or(0));
-        let at = |b: &mut Bubbles, book: &mut FontBook, secs: u64| {
-            let t = t0 + Duration::from_secs(secs);
+        // Traduction attendue pendant 2 s : rien d'affiché, puis la bulle d'un coup, pleine.
+        let wait_until = t0 + Duration::from_secs(2);
+        let waiting = move |_: &str| false;
+        let at = |b: &mut Bubbles, book: &mut FontBook, ms: u64| {
+            let t = t0 + Duration::from_millis(ms);
             b.update(vec![(seen(1, 800, 500), Some("Guten Abend".into()))], String::new(), t);
-            b.tick(book, &tr, &[], t)
+            let w = |_: &str| t < wait_until;
+            b.tick_with(book, &tr, &w, &[], t)
         };
         b.update(vec![(seen(1, 800, 500), Some("Guten Abend".into()))], "Fonts\\FRIZQT__.TTF".into(), t0);
-        let start = b.tick(&mut book, &tr, &[], t0);
-        assert_eq!(alpha_max(&start[0]), 0, "invisible à son apparition");
-        let rising = alpha_max(&at(&mut b, &mut book, 3)[0]);
-        let full = alpha_max(&at(&mut b, &mut book, 12)[0]);
-        assert!(rising > 0 && rising < full, "fondu entrant : {rising} puis {full}");
-        // L'addon la garde après la bulle du jeu : à 55 s, à moitié effacée.
-        let half = alpha_max(&at(&mut b, &mut book, 55)[0]);
+        let w0 = |_: &str| true;
+        assert!(b.tick_with(&mut book, &tr, &w0, &[], t0).is_empty(), "traduction attendue : rien d'affiché");
+        assert!(at(&mut b, &mut book, 1000).is_empty());
+        let first = at(&mut b, &mut book, 2000);
+        let full = alpha_max(&first[0]);
+        assert!(full > 200, "pleine dès son affichage : {full}");
+        // Fixe : même place et même image, rien de renvoyé jusqu'à 45 s après l'affichage.
+        assert!(at(&mut b, &mut book, 30_000).is_empty());
+        assert!(at(&mut b, &mut book, 46_000).is_empty());
+        // À mi-effacement (2 + 52,5 s), à moitié.
+        let half = alpha_max(&at(&mut b, &mut book, 54_500)[0]);
         assert!(half < full * 6 / 10 && half > full * 4 / 10, "{full} -> {half}");
-        // 60 s : retirée.
-        let ups = at(&mut b, &mut book, 60);
+        // 60 s après l'affichage : retirée.
+        let ups = at(&mut b, &mut book, 62_000);
         assert!(ups.iter().all(|u| u.canvas.is_none()) && !b.active());
+        let _ = waiting;
         // Renvoyée encore par l'addon : pas reprise.
-        b.update(vec![(seen(1, 800, 500), Some("Guten Abend".into()))], String::new(), t0 + Duration::from_secs(61));
+        b.update(vec![(seen(1, 800, 500), Some("Guten Abend".into()))], String::new(), t0 + Duration::from_secs(63));
         assert!(!b.active(), "bulle expirée reprise");
+    }
+
+    #[test]
+    fn bubble_ignores_one_pixel_jitter() {
+        // 0.18.0 : relevés de l'addon qui oscillent d'un pixel : la bulle ne bouge pas.
+        let mut book = FontBook::new();
+        for (name, data) in crate::fonts::fallback_fonts() {
+            let _ = book.add_fallback(&name, data);
+        }
+        let mut b = Bubbles::default();
+        let t0 = Instant::now();
+        let tr = |_: &str| Some("[DE] Bonsoir".to_string());
+        b.update(vec![(seen(1, 800, 500), Some("Guten Abend".into()))], "Fonts\\FRIZQT__.TTF".into(), t0);
+        assert_eq!(b.tick(&mut book, &tr, &[], t0).len(), 1);
+        for k in 1..20u64 {
+            let t = t0 + Duration::from_millis(100 * k);
+            let x = 800 + (k % 2) as i32;
+            b.update(vec![(seen(1, x, 500 - (k % 2) as i32), Some("Guten Abend".into()))], String::new(), t);
+            assert!(b.tick(&mut book, &tr, &[], t).is_empty(), "tremblement suivi au relevé {k}");
+        }
+        // Vrai déplacement : suivi.
+        let t = t0 + Duration::from_secs(3);
+        b.update(vec![(seen(1, 860, 500), Some("Guten Abend".into()))], String::new(), t);
+        assert_eq!(b.tick(&mut book, &tr, &[], t).len(), 1);
     }
 
     #[test]

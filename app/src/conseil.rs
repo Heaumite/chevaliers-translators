@@ -275,7 +275,8 @@ mod tests {
         let calm = propose(&p, active, &obs(45.0, 32 * GIB / 10, 0.0, 3 * GIB), &no, &all);
         assert!(calm.is_none(), "{:?}", calm.map(|c| (c.model.id, c.place, c.footprint, c.reason)));
         // Refusé : plus proposé ; pas sur le PC : taille à télécharger.
-        let refused = |k: &str| k == "milmmt-46-4b:gpu";
+        // 0.18.0 : Gemma 4 E2B (catégorie low, qualité) serait proposé ensuite ; écarté aussi.
+        let refused = |k: &str| k == "milmmt-46-4b:gpu" || k == "gemma-4-e2b:gpu";
         assert!(propose(&p, active, &obs(45.0, 32 * GIB / 10, 15.0, 3 * GIB), &refused, &all).is_none());
         let missing = |m: &Model| m.id != "milmmt-46-4b";
         let pr = propose(&p, active, &obs(45.0, 32 * GIB / 10, 15.0, 3 * GIB), &no, &missing).unwrap();

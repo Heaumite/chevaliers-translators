@@ -193,6 +193,8 @@ pub struct Overlay {
     exclude: bool,
     /// Une mise à jour a déjà attendu la composition de l'écran pendant ce passage (0.17.5).
     synced: bool,
+    /// Cadence de l'écran (0.18.0) et moment du dernier relevé.
+    period: (std::time::Duration, Option<std::time::Instant>),
 }
 
 /// Windows 10 version 2004 (build 19041) ou suivant : WDA_EXCLUDEFROMCAPTURE existe (avant, la
@@ -250,6 +252,7 @@ impl Overlay {
                 wow: null_mut(),
                 exclude: capture_exclusion_supported(),
                 synced: false,
+                period: (crate::fps::frame_period(60.0), None),
             })
         }
     }
@@ -325,6 +328,24 @@ impl Overlay {
         let r = self.show_inner(frame, left, bottom, cv, hits);
         self.settle();
         r
+    }
+
+    /// Durée d'une image de l'écran (0.18.0) : fréquence de composition de Windows (celle de
+    /// l'écran où le jeu s'affiche), relue toutes les 5 s.
+    pub fn frame_period(&mut self) -> std::time::Duration {
+        let now = std::time::Instant::now();
+        if self.period.1.is_none_or(|t| now.saturating_duration_since(t) >= std::time::Duration::from_secs(5)) {
+            use windows_sys::Win32::Graphics::Dwm::{DwmGetCompositionTimingInfo, DWM_TIMING_INFO};
+            let mut info: DWM_TIMING_INFO = unsafe { std::mem::zeroed() };
+            info.cbSize = std::mem::size_of::<DWM_TIMING_INFO>() as u32;
+            let hz = if unsafe { DwmGetCompositionTimingInfo(null_mut(), &mut info) } == 0 && info.rateRefresh.uiDenominator > 0 {
+                info.rateRefresh.uiNumerator as f64 / info.rateRefresh.uiDenominator as f64
+            } else {
+                0.0
+            };
+            self.period = (crate::fps::frame_period(hz), Some(now));
+        }
+        self.period.0
     }
 
     /// Nouveau passage de la boucle : la prochaine mise à jour attendra la composition de l'écran.

@@ -1,6 +1,6 @@
 [package]
 name = "chevaliers-translators"
-version = "0.17.9"
+version = "0.18.0"
 edition = "2021"
 description = "Chevaliers Translators - traduction du chat de World of Warcraft sur le PC du joueur"
 license = "GPL-3.0-or-later"
@@ -35,6 +35,16 @@ whatlang = "0.18"
 # Fenêtre de l'interface : fenêtre native et moteur web WebView2 (livré avec Windows 10 et 11).
 wry = "0.57"
 tao = "0.37"
+# Reconnaissance de texte de Windows (0.18.0) : lecture à l'écran des lignes protégées en combat,
+# sur le PC, sans réseau (Windows.Media.Ocr). Même version que celle tirée par wry.
+windows = { version = "0.62", features = [
+    "Foundation",
+    "Globalization",
+    "Graphics_Imaging",
+    "Media_Ocr",
+    "Storage_Streams",
+    "Win32_System_WinRT",
+] }
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
     "Win32_Globalization",

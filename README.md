@@ -1,4 +1,4 @@
-# Chevaliers Translators (v0.17.9)
+# Chevaliers Translators (v0.18.0)
 
 ![Chevaliers Translators](media/banniere.png)
 
@@ -149,6 +149,83 @@ l'application ne répond plus depuis 60 s.
 `traduction-serveur.log`, `phrases.tsv` (traductions gardées), `mesures.tsv` (mesures prises
 pendant le jeu), `choix.tsv` (modèle accepté), `propositions-refusees.tsv`, polices et icônes du
 jeu en cache.
+
+## 0.18.0 (08/12/2026)
+
+Reprend les 0.17.7, 0.17.8 et 0.17.9 (non publiées seules).
+
+- **Bulles stables : affichées d'un coup, fixes 45 s, effacées en 15 s.** Plus de fondu
+  d'apparition : la bulle attend sa traduction (au plus le court délai d'attente du chat) puis
+  apparaît pleine, déjà traduite, au lieu de montrer l'original puis de changer de texte et de
+  taille. Elle reste fixe 45 s, puis s'efface régulièrement en 15 s (60 s en tout). Sa place est
+  stabilisée : vitesse du personnage lissée, tremblements d'un pixel ignorés ; un vrai
+  déplacement (caméra, personnage) est toujours suivi.
+- **Chat et bulles dessinés au rythme du jeu.** Un passage de dessin par image du jeu : l'addon
+  envoie les images par seconde de WoW dans sa trame de vie (repeinte seulement quand elles
+  changent de plus de 15 %, au plus toutes les 2 s), et l'application dessine à ce rythme, sans
+  dépasser la fréquence de l'écran (lue chez Windows) ni descendre sous 30 par seconde (30 par
+  seconde fixes avant). Chaque passage est calé sur la composition de l'écran ; l'effacement
+  progressif des lignes du chat suit la même cadence (15 images par seconde avant). Rien n'est
+  envoyé à Windows quand l'image ne change pas.
+- **Trois catégories, deux modèles chacune : un rapide et un de qualité.** Banc du 08/12/2026
+  (7 directions, 224 segments ; COMET chat ; vitesse sur processeur, 2 fils) :
+
+  | Catégorie | Rapide (plus de messages) | Qualité (meilleure traduction) |
+  | --- | --- | --- |
+  | low ★☆☆ | MiLMMT-46 1B, bleu : 79,9 ; 1,87 s ; ~0,9 Go sur la carte | Gemma 4 E2B, cyan : 83,1 ; 1,59 s ; ~1,7 Go (+1,3 Go de mémoire vive) |
+  | medium ★★☆ | MiLMMT-46 4B, jaune : 83,4 ; 4,41 s ; ~2,2 Go | Gemma 4 E4B, orange : 85,4 ; 3,17 s ; ~3,2 Go (+1,6 Go de mémoire vive) |
+  | high ★★★ | Index-Translate 9B, rose : ~5,6 Go | MiLMMT-46 12B, rouge : ~6,9 Go |
+
+  Gemma 4 (Google) et Index-Translate (bilibili) sont sous licence Apache 2.0. Les deux modèles
+  high n'ont pas pu être mesurés ici (trop gros pour la machine de test) ; leurs temps sont
+  estimés, à mesurer en jeu (`/chevaliers essai 9b`, `12b`, ainsi que `e2b`, `e4b`, `e2b-cpu`,
+  `e4b-cpu`). Se téléchargent d'office : la catégorie low, le pack Europe (MiLMMT-46 4B) et ce
+  qui sert sur ce PC d'après l'estimation ; la catégorie high s'installe dans la fenêtre des
+  modèles. Étude complète : `docs/ETUDE_APACHE.md`.
+- **Bascule rapide et dégressive selon le lot de messages, sans rien afficher.** Les modèles
+  installés forment une échelle, du meilleur que la mémoire vidéo permet jusqu'au rapide de la
+  catégorie low, au même endroit (carte ou processeur). Quand le lot en attente demanderait plus
+  de 3 s au modèle actif (ou qu'il arrive plus de messages qu'il n'en traduit), pendant 1,5 s,
+  le modèle descend directement au premier barreau qui vide ce lot à temps (le plus rapide s'il
+  n'y en a aucun) ; quand le chat se calme (12 s, et si le barreau au-dessus suit le débit avec
+  de la marge), il remonte d'un barreau à la fois, au plus toutes les 15 s. Au moins 6 s entre
+  deux bascules, jamais en combat. Ni avis ni panneau sur le jeu : seul le journal le note
+  (« [charge] … ») ; la bascule pour une langue que le modèle ne traduit pas est elle aussi
+  devenue silencieuse.
+- **Modèle de secours, aucune attente pendant une bascule.** Le rapide de la catégorie low
+  (MiLMMT-46 1B) reste chargé à côté du modèle actif, sur la carte s'il y a la place (sinon sur
+  le processeur, seulement si le modèle actif est sur la carte). Les modèles se chargent
+  maintenant en fond : pendant un chargement, le secours traduit tout ; quand le lot déborde, il
+  prend les messages que le modèle actif n'a pas le temps de traduire. Près de la saturation de
+  la mémoire vidéo, le secours est le premier déchargé.
+- **Les messages les plus récents d'abord.** Les messages reçus sont traduits du plus récent au
+  plus ancien (ce qui vient de s'afficher en premier) ; ceux qui ne seraient plus prêts à temps
+  s'affichent tels quels et sont repris ensuite, les plus récents d'abord, pendant 5 min. Les
+  envois du joueur passent toujours avant.
+- **Messages protégés en combat lus à l'écran.** En raid et en donjon mythique, WoW cache aux
+  addons le texte de certains messages pendant le combat, mais les affiche. L'application lit
+  maintenant ces lignes à l'écran (reconnaissance de texte de Windows, sur le PC, sans réseau ;
+  ses propres fenêtres étant exclues des captures, elle voit le texte de WoW dessous), au plus
+  10 fois par seconde par ligne et une seule fois par ligne tant qu'elle ne change pas, les
+  traduit comme un message reçu (les plus récents d'abord) et pose la traduction sur une plaque
+  opaque à la place de la ligne, avec la couleur du canal et l'acronyme de la langue
+  (« [Raid] [Hans] : [EN] groupez-vous sur moi »). Rien n'est posé avant que la traduction soit
+  prête, ni pour une ligne dans ta langue. Dès que la protection est levée, l'addon relit les
+  vraies lignes : elles reprennent le chemin habituel et remplacent la lecture à l'écran ; si le
+  vrai texte est celui qui avait été lu, sa traduction s'affiche aussitôt en attendant celle du
+  vrai texte. La reconnaissance lit les écritures dont Windows a le pack de langue (en
+  général celle de Windows ; le russe et le grec s'ils sont installés) ; une lecture ratée
+  (police trop petite, fond très clair) laisse simplement la ligne de WoW.
+- **Tout ce qui s'affiche dans le chat est dans ta langue.** Les lignes du jeu (messages des
+  addons, d'autres programmes) écrites dans une autre langue que celle du client sont traduites
+  à leur tour, avec l'acronyme de leur langue devant le texte traduit (« DBM : [EN] Pull dans 10
+  secondes »). Les noms d'objets et de sorts (liens), les icônes et les codes de couleur restent
+  tels quels ; une ligne du jeu dans la langue du client n'est jamais envoyée au modèle. Un
+  message reçu qui ne peut pas être traduit à temps (rafale) n'est plus abandonné : sa ligne
+  s'affiche telle quelle, et sa traduction la remplace dès qu'elle arrive (les plus récents
+  d'abord, pendant 5 min).
+- **Menu des langues d'envoi : l'acronyme après chaque langue** (« Français [FR] », « Suédois
+  [SV] »...), le même que celui du chat traduit.
 
 ## 0.17.9 (06/12/2026)
 
@@ -903,13 +980,29 @@ cargo build --release --target-dir target-win
 powershell -ExecutionPolicy Bypass -File ..\outils\signer.ps1            # signature « Chevaliers » (ce PC)
 .\target-win\release\ChevaliersTranslators.exe          # l'application
 .\target-win\release\ct-outils.exe live --wow $wow --flavor _retail_   # ancien `ct-spike live`, avec console
-powershell -ExecutionPolicy Bypass -File ..\outils\paquet.ps1           # dist\ChevaliersTranslators-0.17.9.zip
+powershell -ExecutionPolicy Bypass -File ..\outils\paquet.ps1           # dist\ChevaliersTranslators-0.18.0.zip
 ```
 
 Sous Linux (vérification) : `cargo test --release`, `python3 outils/lua_harness.py vectors .` et
 `python3 outils/lua_harness.py mock . app/target/release/ct-outils`.
 
-## Vérifié avant livraison (0.17.9)
+## Vérifié avant livraison (0.18.0)
+
+- 0.18.0 : tests Rust des bulles (affichée d'un coup après sa traduction, fixe 45 s, à moitié
+  effacée à 52,5 s, retirée à 60 s, tremblement d'un pixel ignoré), de la cadence (images par
+  seconde du jeu, plafonnées à l'écran, 30 au moins), de la bascule selon le lot (descente
+  directe au barreau qui suit, remontée d'un barreau à la fois et seulement s'il suit le débit,
+  jamais en combat), de l'échelle (barreaux par qualité au même endroit, modèle absent sauté),
+  de l'ordre des messages reçus (plus récents d'abord, plus anciens différés), des lignes du jeu
+  traduites, de la lecture à l'écran (empreinte stable quand la ligne s'efface, couleur du
+  canal, canal et nom gardés, meilleure lecture entre latin et cyrillique, une lecture et une
+  traduction par ligne, plaque qui suit la ligne, traduction reprise à la fin du combat) et de
+  la plaque dessinée sur la ligne protégée ; consignes de Gemma 4 et d'Index-Translate
+  (réflexion coupée) ; compilation Windows (reconnaissance de texte, capture de l'écran,
+  fréquence de l'écran) ; fenêtre des modèles en capture (démonstration : sept modèles,
+  catégories et rôles, couleurs) ; harnais : menu des langues avec acronymes, bandeau immobile
+  au repos ; banc des modèles Apache 2.0 ; 178 tests Rust. Pas exécuté sous Windows : la lecture
+  à l'écran et la bascule avec secours sont à vérifier en jeu (tableau ci-dessous).
 
 - 0.17.9 : fichier du 12B téléchargé et comparé à l'empreinte publiée par Hugging Face (en-tête :
   gemma3, 48 couches, 262 208 jetons) ; il n'a pas tourné sur la machine de test (7 Go de mémoire
@@ -1062,13 +1155,21 @@ Sous Linux (vérification) : `cargo test --release`, `python3 outils/lua_harness
   « Version installée » masqué par son bouton, langue gardée d'une ouverture à l'autre ; aucune
   erreur JavaScript.
 
-## Test de la 0.17.9 (PowerShell)
+## Test de la 0.18.0 (PowerShell)
 
 Voir la réponse de livraison pour les commandes à copier-coller. Points à vérifier :
 
 | Point | Attendu |
 | --- | --- |
-| Version | fenêtre de l'application et `/chevaliers` : 0.17.9 ; GitHub : workflow « Pack Europe » (low) passé, puis la compilation de `v0.17.9` |
+| Version | fenêtre de l'application et `/chevaliers` : 0.18.0 ; GitHub : workflow « Pack Europe » (low) passé, puis la compilation de `v0.18.0` |
+| Bulles | un joueur étranger parle : la bulle apparaît d'un coup, déjà traduite, ne bouge pas quand personne ne bouge, reste 45 s puis s'efface en 15 s |
+| Cadence | WoW à 60 i/s sur un écran à 144 Hz : chat et bulles fluides, dessinés à 60 par seconde ; WoW plafonné plus bas ou plus haut : la cadence suit (au plus la fréquence de l'écran) ; Gestionnaire des tâches : `ChevaliersTranslators.exe` toujours bas au repos |
+| Charge | canal Commerce chargé : journal « [charge] N message(s) en attente … -> … » vers un modèle plus rapide, aucun avis sur le jeu ; « [secours] prêt : MiLMMT-46 1B … » ; pendant le chargement, les messages continuent d'être traduits ; chat calme : « [charge] chat plus calme : … -> … », un barreau à la fois |
+| Catégories | fenêtre des modèles : « Pack low · Rapide » (1B), « Pack low · Qualité » (Gemma 4 E2B), « Pack medium · Rapide » (4B), « Pack medium · Qualité » (Gemma 4 E4B), « Pack high · Rapide » (Index-Translate 9B), « Pack high · Qualité » (12B) ; `/chevaliers essai e2b`, `e4b`, `9b` |
+| Plus récents d'abord | rafale en ville : les dernières lignes arrivées se traduisent en premier, les plus anciennes ensuite |
+| Lecture à l'écran | en raid, pendant un boss, un message étranger protégé : après un court instant, plaque sombre à sa place avec « [EN] … » dans la couleur du canal ; journal « [écran] lecture des lignes protégées … (langues) » puis « [écran EN → FR] … » ; fin du combat : la vraie ligne remplace la plaque |
+| Lignes du jeu | un addon qui écrit en anglais (DBM, Details...) : sa ligne est traduite, avec `[EN]` devant la traduction ; les messages système en français restent tels quels |
+| Menu Trad | clic sur Trad : « Français [FR] », « Anglais [EN] »… ; « Automatique » sans acronyme |
 | Paliers | fenêtre des modèles : MiLMMT-46 1B « Pack low » bleu, MiLMMT-46 4B « Pack moyen » jaune, MiLMMT-46 12B « Pack high » rouge ; « Le meilleur ici » sur un seul ; le 12B n'est pas téléchargé d'office (bouton Télécharger, 6,10 Go) |
 | Pack high en jeu | après son téléchargement, `/chevaliers essai 12b` (hors combat, en ville) : verdict, latence et messages par minute ; s'il est bon, il passe en tête de la chaîne, sinon le 4B reste le meilleur |
 | Pack low | au lancement : téléchargement de MiLMMT-46 1B (0,66 Go) ; journal « [modèles] EuroLLM 1.7B (remplacé par MiLMMT-46 1B) : ancien fichier effacé » ; fenêtre des modèles : MiLMMT-46 1B en bleu |

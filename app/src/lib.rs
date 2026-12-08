@@ -13,6 +13,10 @@ mod res_icone_tests;
 pub mod burst;
 pub mod casc;
 pub mod catalog;
+pub mod charge;
+pub mod ocr;
+#[cfg(windows)]
+pub mod ocr_win;
 pub mod decode;
 pub mod diag;
 pub mod ecran;

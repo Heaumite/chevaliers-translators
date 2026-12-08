@@ -101,7 +101,11 @@ pub fn raw_prompt(port: u16, path: &str, body: &Value) -> Result<(String, Value)
         port,
         "POST",
         "/apply-template",
-        Some(&json!({ "messages": body["messages"] })),
+        // Réglages du gabarit (0.18.0 : réflexion coupée pour Gemma 4 et Index-Translate).
+        Some(&match body.get("chat_template_kwargs") {
+            Some(k) => json!({ "messages": body["messages"], "chat_template_kwargs": k }),
+            None => json!({ "messages": body["messages"] }),
+        }),
         Duration::from_secs(30),
     )?;
     if code != 200 {
